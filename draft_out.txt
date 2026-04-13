@@ -1,0 +1,12 @@
+Para 0: Target 765 chars, 101 words | Draft 794 chars, 107 words | Diff chars: 29, words: 6
+Para 1: Target 759 chars, 107 words | Draft 802 chars, 109 words | Diff chars: 43, words: 2
+Para 2: Target 870 chars, 115 words | Draft 1119 chars, 134 words | Diff chars: 249, words: 19
+Para 3: Target 1000 chars, 134 words | Draft 1530 chars, 179 words | Diff chars: 530, words: 45
+Para 4: Target 744 chars, 102 words | Draft 1167 chars, 139 words | Diff chars: 423, words: 37
+Para 5: Target 869 chars, 120 words | Draft 1339 chars, 161 words | Diff chars: 470, words: 41
+Para 6: Target 967 chars, 140 words | Draft 1587 chars, 197 words | Diff chars: 620, words: 57
+Para 7: Target 676 chars, 92 words | Draft 1104 chars, 131 words | Diff chars: 428, words: 39
+Para 8: Target 481 chars, 62 words | Draft 867 chars, 97 words | Diff chars: 386, words: 35
+Para 9: Target 799 chars, 111 words | Draft 1334 chars, 161 words | Diff chars: 535, words: 50
+Para 10: Target 576 chars, 81 words | Draft 1088 chars, 131 words | Diff chars: 512, words: 50
+Para 11: Target 787 chars, 103 words | Draft 1642 chars, 188 words | Diff chars: 855, words: 85

@@ -1,0 +1,5 @@
+pynput
+numpy
+scipy
+scikit-learn
+psutil

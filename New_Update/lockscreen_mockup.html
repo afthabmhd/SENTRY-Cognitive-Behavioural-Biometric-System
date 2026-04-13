@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bio-Auth MK2 — Lockscreen Mockup</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500&family=JetBrains+Mono:wght@300;400&display=swap');
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #070711;
+    --surface: rgba(255,255,255,0.04);
+    --border: rgba(255,255,255,0.09);
+    --border-hover: rgba(255,255,255,0.18);
+    --text-primary: #e8eaf0;
+    --text-secondary: #7a8394;
+    --text-muted: #3d4455;
+    --accent-green: #22c55e;
+    --accent-amber: #f59e0b;
+    --accent-red: #ef4444;
+    --accent-blue: #3b82f6;
+  }
+
+  body {
+    font-family: 'Inter', system-ui, sans-serif;
+    background: #111;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 32px 24px;
+    min-height: 100vh;
+  }
+
+  .label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: #555;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    align-self: flex-start;
+    margin-bottom: 4px;
+  }
+
+  /* ── SCREEN FRAME ── */
+  .screen {
+    width: 100%;
+    max-width: 900px;
+    aspect-ratio: 16/9;
+    background: var(--bg);
+    border-radius: 8px;
+    border: 1px solid #1a1a2a;
+    overflow: hidden;
+    position: relative;
+    display: none;
+  }
+  .screen.active { display: block; }
+
+  /* ── NOISE OVERLAY ── */
+  .screen::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
+    pointer-events: none;
+    z-index: 10;
+    opacity: 0.5;
+  }
+
+  /* ── SCANLINE ── */
+  .screen::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(
+      to bottom,
+      transparent,
+      transparent 3px,
+      rgba(0,0,0,0.06) 3px,
+      rgba(0,0,0,0.06) 4px
+    );
+    pointer-events: none;
+    z-index: 9;
+  }
+
+  /* ── HUD BAR ── */
+  .hud {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    padding: 18px 36px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    z-index: 20;
+    border-bottom: 1px solid var(--border);
+  }
+  .hud-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .hud-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--accent-red);
+    animation: blink 2s ease-in-out infinite;
+  }
+  .hud-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: var(--text-secondary);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+  .hud-right {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: var(--text-muted);
+    letter-spacing: 0.1em;
+  }
+
+  /* ── CENTER CONTENT ── */
+  .center {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 0 60px;
+    z-index: 20;
+  }
+
+  /* ── LOCK ICON ── */
+  .lock-icon-wrap {
+    width: 72px; height: 72px;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 28px;
+    position: relative;
+  }
+  .lock-icon-wrap::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 0%, rgba(239,68,68,0.12), transparent 70%);
+  }
+
+  /* ── TYPOGRAPHY ── */
+  .heading {
+    font-size: clamp(22px, 3vw, 32px);
+    font-weight: 300;
+    letter-spacing: 0.06em;
+    color: var(--text-primary);
+    margin-bottom: 12px;
+    line-height: 1.2;
+  }
+  .sub {
+    font-size: clamp(11px, 1.3vw, 13px);
+    color: var(--text-secondary);
+    line-height: 1.8;
+    max-width: 420px;
+    margin-bottom: 36px;
+    font-weight: 300;
+  }
+
+  /* ── BUTTON ── */
+  .btn-primary {
+    padding: 12px 44px;
+    background: transparent;
+    border: 1px solid rgba(226,232,240,0.2);
+    border-radius: 4px;
+    color: var(--text-primary);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: border-color 0.2s, background 0.2s;
+    position: relative;
+    overflow: hidden;
+  }
+  .btn-primary::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(135deg, rgba(255,255,255,0.04), transparent);
+  }
+
+  /* ── MOUSE TASK TARGETS ── */
+  .target {
+    position: absolute;
+    width: 52px; height: 52px;
+    border-radius: 50%;
+    background: rgba(34,197,94,0.08);
+    border: 1.5px solid var(--accent-green);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    animation: pulse 1.4s ease-in-out infinite;
+    cursor: crosshair;
+    z-index: 20;
+  }
+  .target::before {
+    content: '';
+    position: absolute;
+    inset: -8px;
+    border-radius: 50%;
+    border: 1px solid rgba(34,197,94,0.18);
+  }
+  .target-inner {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: var(--accent-green);
+  }
+  .crosshair-h, .crosshair-v {
+    position: absolute;
+    background: rgba(34,197,94,0.3);
+  }
+  .crosshair-h { width: 20px; height: 1px; }
+  .crosshair-v { width: 1px; height: 20px; }
+
+  /* ── TASK PROGRESS BAR ── */
+  .progress-bar {
+    position: absolute;
+    bottom: 0; left: 0;
+    height: 2px;
+    background: linear-gradient(to right, var(--accent-green), rgba(34,197,94,0.3));
+    transition: width 0.3s ease;
+    z-index: 20;
+  }
+
+  /* ── PUZZLE TASK ── */
+  .question-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: var(--text-muted);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    margin-bottom: 20px;
+  }
+  .question-text {
+    font-size: clamp(28px, 4vw, 44px);
+    font-weight: 200;
+    color: #f1f5f9;
+    letter-spacing: 0.02em;
+    margin-bottom: 36px;
+    font-variant-numeric: tabular-nums;
+  }
+  .options-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    width: min(380px, 60%);
+  }
+  .option-btn {
+    padding: 16px 0;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text-primary);
+    font-size: clamp(18px, 2.5vw, 26px);
+    font-weight: 300;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  /* ── TIMER ARC ── */
+  .timer-wrap {
+    position: absolute;
+    top: 18px; right: 36px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    z-index: 20;
+  }
+  .timer-val {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 13px;
+    color: var(--accent-amber);
+    font-weight: 400;
+  }
+  .timer-arc {
+    width: 32px; height: 32px;
+    transform: rotate(-90deg);
+  }
+
+  /* ── SCORING ── */
+  .spinner {
+    width: 44px; height: 44px;
+    border: 2px solid rgba(255,255,255,0.08);
+    border-top: 2px solid var(--text-secondary);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+    margin-bottom: 24px;
+  }
+  .scoring-text {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: var(--text-secondary);
+    letter-spacing: 0.12em;
+  }
+
+  /* ── FAILED ── */
+  .fail-icon-wrap {
+    width: 72px; height: 72px;
+    border: 1px solid rgba(239,68,68,0.3);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 24px;
+    position: relative;
+  }
+  .fail-icon-wrap::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 50%, rgba(239,68,68,0.1), transparent 70%);
+  }
+  .heading-fail {
+    font-size: clamp(20px, 2.8vw, 28px);
+    font-weight: 300;
+    letter-spacing: 0.06em;
+    color: #ef4444;
+    margin-bottom: 10px;
+  }
+  .vote-detail {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: var(--text-muted);
+    letter-spacing: 0.08em;
+    margin-top: 16px;
+    line-height: 1.9;
+  }
+  .vote-detail span { color: var(--accent-red); }
+  .retry-count {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: var(--text-muted);
+    letter-spacing: 0.1em;
+    margin-top: 24px;
+  }
+
+  /* ── CORNER DETAILS ── */
+  .corner {
+    position: absolute;
+    width: 14px; height: 14px;
+    z-index: 20;
+    opacity: 0.25;
+  }
+  .corner-tl { top: 10px; left: 10px; border-top: 1px solid var(--text-primary); border-left: 1px solid var(--text-primary); }
+  .corner-tr { top: 10px; right: 10px; border-top: 1px solid var(--text-primary); border-right: 1px solid var(--text-primary); }
+  .corner-bl { bottom: 10px; left: 10px; border-bottom: 1px solid var(--text-primary); border-left: 1px solid var(--text-primary); }
+  .corner-br { bottom: 10px; right: 10px; border-bottom: 1px solid var(--text-primary); border-right: 1px solid var(--text-primary); }
+
+  /* ── NAV TABS ── */
+  .tabs {
+    display: flex;
+    gap: 4px;
+    background: #0d0d1a;
+    border: 1px solid #1a1a2a;
+    border-radius: 6px;
+    padding: 4px;
+    margin-bottom: 4px;
+  }
+  .tab {
+    padding: 8px 20px;
+    border-radius: 4px;
+    border: none;
+    background: transparent;
+    color: #555;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .tab.active {
+    background: #1a1a2e;
+    color: #94a3b8;
+    border: 1px solid #252540;
+  }
+
+  /* ── ANIMATIONS ── */
+  @keyframes pulse {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(34,197,94,0.15); }
+    50%       { transform: scale(1.12); box-shadow: 0 0 0 8px rgba(34,197,94,0); }
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+  @keyframes blink {
+    0%, 100% { opacity: 1; }
+    50%       { opacity: 0.3; }
+  }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .fadein { animation: fadeIn 0.4s ease forwards; }
+</style>
+</head>
+<body>
+
+<div class="tabs">
+  <button class="tab active" onclick="show('locked')">Stage 0 — Locked</button>
+  <button class="tab" onclick="show('mouse')">Stage 1 — Mouse Task</button>
+  <button class="tab" onclick="show('puzzle')">Stage 2 — Puzzle Task</button>
+  <button class="tab" onclick="show('scoring')">Stage 3 — Scoring</button>
+  <button class="tab" onclick="show('failed')">Stage 4 — Failed</button>
+</div>
+<p class="label">bio-auth mk2 · lockscreen · visual reference · not interactive</p>
+
+<!-- ══ STAGE 0: LOCKED ══ -->
+<div class="screen active" id="s-locked">
+  <div class="corner corner-tl"></div>
+  <div class="corner corner-tr"></div>
+  <div class="corner corner-bl"></div>
+  <div class="corner corner-br"></div>
+  <div class="hud">
+    <div class="hud-left">
+      <div class="hud-dot"></div>
+      <span class="hud-label">SENTRY · Identity Verification Required</span>
+    </div>
+    <span class="hud-right">USER: aftab_k · 14:32:07</span>
+  </div>
+  <div class="center fadein">
+    <div class="lock-icon-wrap">
+      <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+        <rect x="4" y="13" width="20" height="12" rx="3" stroke="#e2e8f0" stroke-width="1.5"/>
+        <path d="M8 13V9a6 6 0 0112 0v4" stroke="#e2e8f0" stroke-width="1.5" stroke-linecap="round"/>
+        <circle cx="14" cy="19" r="2" fill="#e2e8f0"/>
+        <line x1="14" y1="21" x2="14" y2="23" stroke="#e2e8f0" stroke-width="1.5" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <h1 class="heading">Session Locked</h1>
+    <p class="sub">An anomaly was detected in your cognitive signature.<br>Complete the verification tasks to restore access.</p>
+    <button class="btn-primary">Begin Verification</button>
+  </div>
+</div>
+
+<!-- ══ STAGE 1: MOUSE TASK ══ -->
+<div class="screen" id="s-mouse">
+  <div class="corner corner-tl"></div>
+  <div class="corner corner-tr"></div>
+  <div class="corner corner-bl"></div>
+  <div class="corner corner-br"></div>
+  <div class="hud">
+    <div class="hud-left">
+      <div class="hud-dot" style="background:#22c55e; animation:none; opacity:1;"></div>
+      <span class="hud-label">Task 1 of 2 — Click all targets</span>
+    </div>
+    <span class="hud-right" style="color:#22c55e;">3 / 6</span>
+  </div>
+  <!-- Targets scattered across screen -->
+  <div class="target" style="left:18%; top:28%;">
+    <div class="crosshair-h"></div><div class="crosshair-v"></div>
+    <div class="target-inner"></div>
+  </div>
+  <div class="target" style="right:22%; bottom:32%; opacity:0.35; animation:none;">
+    <div class="crosshair-h"></div><div class="crosshair-v"></div>
+    <div class="target-inner"></div>
+  </div>
+  <div class="target" style="left:58%; top:52%; opacity:0.2; animation:none;">
+    <div class="crosshair-h"></div><div class="crosshair-v"></div>
+    <div class="target-inner"></div>
+  </div>
+  <!-- Subtle grid overlay -->
+  <svg style="position:absolute;inset:0;width:100%;height:100%;opacity:0.03;pointer-events:none;z-index:1;" xmlns="http://www.w3.org/2000/svg">
+    <defs><pattern id="g" width="48" height="48" patternUnits="userSpaceOnUse"><path d="M48 0H0V48" fill="none" stroke="#fff" stroke-width="0.5"/></pattern></defs>
+    <rect width="100%" height="100%" fill="url(#g)"/>
+  </svg>
+  <!-- Progress bar at bottom -->
+  <div class="progress-bar" style="width:50%;"></div>
+</div>
+
+<!-- ══ STAGE 2: PUZZLE TASK ══ -->
+<div class="screen" id="s-puzzle">
+  <div class="corner corner-tl"></div>
+  <div class="corner corner-tr"></div>
+  <div class="corner corner-bl"></div>
+  <div class="corner corner-br"></div>
+  <div class="hud">
+    <div class="hud-left">
+      <div class="hud-dot" style="background:#f59e0b; animation:none; opacity:1;"></div>
+      <span class="hud-label">Task 2 of 2 — Answer the questions</span>
+    </div>
+  </div>
+  <div class="timer-wrap">
+    <svg class="timer-arc" viewBox="0 0 32 32">
+      <circle cx="16" cy="16" r="13" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="2"/>
+      <circle cx="16" cy="16" r="13" fill="none" stroke="#f59e0b" stroke-width="2"
+              stroke-dasharray="81.68" stroke-dashoffset="27.2" stroke-linecap="round"/>
+    </svg>
+    <span class="timer-val">9s</span>
+  </div>
+  <div class="center fadein">
+    <p class="question-num">Question 2 of 3</p>
+    <h2 class="question-text">6 × 4 + 11 = ?</h2>
+    <div class="options-grid">
+      <button class="option-btn">33</button>
+      <button class="option-btn">37</button>
+      <button class="option-btn">35</button>
+      <button class="option-btn">31</button>
+    </div>
+  </div>
+  <div class="progress-bar" style="width:66%; background: linear-gradient(to right, #f59e0b, rgba(245,158,11,0.3));"></div>
+</div>
+
+<!-- ══ STAGE 3: SCORING ══ -->
+<div class="screen" id="s-scoring">
+  <div class="corner corner-tl"></div>
+  <div class="corner corner-tr"></div>
+  <div class="corner corner-bl"></div>
+  <div class="corner corner-br"></div>
+  <div class="hud">
+    <div class="hud-left">
+      <div class="hud-dot" style="background:#3b82f6; animation: blink 1s ease-in-out infinite;"></div>
+      <span class="hud-label">Analyzing — Please wait</span>
+    </div>
+  </div>
+  <div class="center fadein">
+    <div class="spinner"></div>
+    <p class="scoring-text">ANALYZING BIOMETRIC SIGNATURE</p>
+    <p style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#2a2f3d;letter-spacing:0.1em;margin-top:10px;">
+      SE · KDV · DFT · HHE · PAR · MJA · SWV · ECR
+    </p>
+  </div>
+</div>
+
+<!-- ══ STAGE 4: FAILED ══ -->
+<div class="screen" id="s-failed">
+  <div class="corner corner-tl"></div>
+  <div class="corner corner-tr"></div>
+  <div class="corner corner-bl"></div>
+  <div class="corner corner-br"></div>
+  <div class="hud">
+    <div class="hud-left">
+      <div class="hud-dot" style="background:#ef4444; animation:blink 0.8s ease-in-out infinite;"></div>
+      <span class="hud-label" style="color:#ef4444;">Verification Failed</span>
+    </div>
+    <span class="hud-right" style="color:#ef4444;">IDENTITY MISMATCH</span>
+  </div>
+  <div class="center fadein">
+    <div class="fail-icon-wrap">
+      <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+        <circle cx="14" cy="14" r="12" stroke="#ef4444" stroke-width="1.5"/>
+        <line x1="9" y1="9" x2="19" y2="19" stroke="#ef4444" stroke-width="1.5" stroke-linecap="round"/>
+        <line x1="19" y1="9" x2="9" y2="19" stroke="#ef4444" stroke-width="1.5" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <h1 class="heading-fail">Verification Failed</h1>
+    <p class="sub" style="margin-bottom:0;">Identity could not be confirmed.</p>
+    <p class="vote-detail">
+      <span>5</span> of 7 active metrics flagged anomalies<br>
+      Threshold: 3 · Z-score: 3.84
+    </p>
+    <p class="retry-count">RETRYING IN 4 SECONDS</p>
+  </div>
+  <!-- Red gradient at bottom edge -->
+  <div style="position:absolute;bottom:0;left:0;right:0;height:2px;background:linear-gradient(to right,transparent,#ef4444,transparent);opacity:0.6;"></div>
+</div>
+
+<script>
+  function show(id) {
+    document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.getElementById('s-' + id).classList.add('active');
+    event.target.classList.add('active');
+  }
+</script>
+</body>
+</html>
