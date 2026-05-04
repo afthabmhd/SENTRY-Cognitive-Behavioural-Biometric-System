@@ -37,7 +37,8 @@ class CognitiveMapper:
             
             last_x, last_y = moves[i][2], moves[i][3]
             
-        if len(directions) < 2:
+        if len(directions) < 20:
+            # fewer than 20 directional samples produces unreliable entropy estimates
             return 0.0
             
         # Count frequencies
@@ -60,7 +61,8 @@ class CognitiveMapper:
                 dwells.append(t - pending_downs[key])
                 del pending_downs[key]
                 
-        if len(dwells) < 2:
+        if len(dwells) < 6:
+            # std of fewer than 6 samples is statistically unreliable in a 3s window
             return 0.0
             
         return float(np.std(dwells))
@@ -84,8 +86,9 @@ class CognitiveMapper:
                 if flight > -0.5 and flight < 2.0: 
                     flights.append(flight)
         
-        if len(flights) < 2:
-            return 0.0 # fallback to 0 variance if not enough data
+        if len(flights) < 6:
+            # std of fewer than 6 samples is statistically unreliable in a 3s window
+            return 0.0
         
         # Mashing produces highly erratic flight times (some negative overlaps, some long gaps).
         # Return raw variance and let the model scaler normalize feature magnitude.
@@ -122,7 +125,8 @@ class CognitiveMapper:
             last_x = x
             last_y = y
             
-        if len(rts) < 3:
+        if len(rts) < 5:
+            # linregress on fewer than 5 points is statistically meaningless
             return 0.0
             
         try:
@@ -147,8 +151,8 @@ class CognitiveMapper:
             if e[1] == 'click' and e[5] is True:
                 all_action_times.append(e[0])
                 
-        if not all_action_times:
-            return 1.0 # 100% pause
+        if len(all_action_times) < 2:
+            return 0.0  # not enough data to compute a meaningful ratio — skip metric
             
         all_action_times.sort()
         
@@ -170,7 +174,8 @@ class CognitiveMapper:
         Measures micro-tremors and stopping control over targets.
         """
         moves = [e for e in mouse_events if e[1] == 'move']
-        if len(moves) < 3:
+        if len(moves) < 15:
+            # jerk computed from fewer than 15 events is statistically meaningless
             return 0.0
             
         velocities = []
@@ -191,14 +196,15 @@ class CognitiveMapper:
                 if accel < 50000: # Filter outrageous sensor jumps
                     accelerations.append(accel)
                     
-        return float(np.mean(accelerations)) if accelerations else 0.0
+        # median is immune to single-sample outliers (desk bumps, mouse lifts)
+        return float(np.median(accelerations)) if accelerations else 0.0
 
     def compute_swv(self, mouse_events):
         """
         Scroll Wheel Variance (SWV): Reading/scrolling rhythm standard deviation.
         """
         scrolls = [e for e in mouse_events if e[1] == 'scroll']
-        if len(scrolls) < 3:
+        if len(scrolls) < 5:  # need ≥5 events for statistically meaningful std
             return 0.0
             
         gaps = []
@@ -206,8 +212,8 @@ class CognitiveMapper:
             gaps.append(scrolls[i][0] - scrolls[i-1][0])
             
         # Multiply by 100 to scale scroll gap variance into usable float space.
-        # Previously 1000x, reduced to prevent over-sensitivity to natural scroll variation.
-        return float(np.std(gaps) * 100.0)
+        # Clipped at 500 to prevent extreme single-session outliers dominating the model.
+        return float(min(np.std(gaps) * 100.0, 500.0))
 
     def compute_ecr(self, key_events):
         """
@@ -217,10 +223,10 @@ class CognitiveMapper:
         if not downs:
             return 0.0
             
-        corrections = len([e for e in downs if 'backspace' in e[2].lower() or 'delete' in e[2].lower()])
-        # Dampen backspace severity in small sessions by padding the denominator.
-        # Otherwise, 1 backspace out of 4 keys = 25% error rate, triggering massive false positives.
-        return float(corrections / max(len(downs), 40))
+        corrections = len([e for e in downs if e[2] is not None and ('backspace' in e[2].lower() or 'delete' in e[2].lower())])
+        # Denominator padded to 100 to absorb short backspace bursts without spiking the ratio.
+        # Hard ceiling at 0.15: above that is always noise, not a genuine behavioural signal.
+        return float(min(corrections / max(len(downs), 100), 0.15))
 
     def is_quality_session(self, features):
         nonzero = sum(1 for value in features.values() if value > 0)

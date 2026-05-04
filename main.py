@@ -71,7 +71,6 @@ def main():
     
     state = {
         "mode": initial_mode,
-        "idle_timeout": 0,
         "raw_session_buffer": [],
         "sensitivity": {"mouse": 1.0, "typing": 1.0, "scroll": 1.0, "backspace": 1.0},
         "lock_enabled": False,
@@ -90,10 +89,12 @@ def main():
     }
 
     orchestrator = AuthOrchestrator(lock_threshold=state["lock_threshold"])
+    state_lock = threading.Lock()  # Task 3A: protect multi-step state mutations
+    probe_enabled = False          # Task 3D: tracks whether probe system is active
     
     # IPC Command Listener
     def command_listener():
-        nonlocal capture
+        nonlocal capture, probe_enabled
         for line in sys.stdin:
             try:
                 cmd = json.loads(line.strip())
@@ -101,10 +102,11 @@ def main():
                 if cmd.get("command") == "SET_USER":
                     new_user = cmd.get("user")
                     if new_user:
-                        args.user = new_user
-                        state["raw_session_buffer"] = []
-                        state["challenge_pending"] = False
-                        state["challenge_events"] = {"mouse_events": [], "key_events": []}
+                        with state_lock:  # Task 3A
+                            args.user = new_user
+                            state["raw_session_buffer"] = []
+                            state["challenge_pending"] = False
+                            state["challenge_events"] = {"mouse_events": [], "key_events": []}
                         ml.score_ema.pop(new_user, None)
                         
                         if new_user == "__INACTIVE__":
@@ -145,8 +147,9 @@ def main():
                             print(json.dumps({"type": "alert", "data": {"message": f"SYSTEM IDENTITY SWITCHED TO: {args.user}"}}), flush=True)
 
                 elif cmd.get("command") == "START_TRAINING":
-                    state["mode"] = "train"
-                    state["raw_session_buffer"] = []
+                    with state_lock:  # Task 3A
+                        state["mode"] = "train"
+                        state["raw_session_buffer"] = []
                     print(json.dumps({"type": "alert", "data": {"message": "CONTINUOUS LEARNING INITIATED. INGESTING RAW DATA."}}), flush=True)
                 elif cmd.get("command") == "STOP_TRAINING":
                     # Save raw input events to ~/Documents/input data/
@@ -195,16 +198,16 @@ def main():
                 
                 elif cmd.get("command") == "CANCEL_TRAINING":
                     # Discard buffered raw data from this aborted session (not saved to disk)
-                    discarded = len(state["raw_session_buffer"])
-                    state["raw_session_buffer"] = []
-                    state["mode"] = "unenrolled"
+                    with state_lock:  # Task 3A
+                        discarded = len(state["raw_session_buffer"])
+                        state["raw_session_buffer"] = []
+                        state["mode"] = "unenrolled"
                     print(json.dumps({"type": "alert", "data": {"message": f"CALIBRATION ABORTED. {discarded} buffered sessions discarded."}}), flush=True)
                 
                 elif cmd.get("command") == "CLEAR_TELEMETRY":
                     # Purge model for the current user (raw data files preserved for tuning)
                     try:
-                        # Delete the model file
-                        model_path = f"{args.user}_model.pkl"
+                        model_path = ml._get_model_path(args.user)  # Task 2D: use resolved path
                         try:
                             if os.path.exists(model_path):
                                 os.remove(model_path)
@@ -214,9 +217,9 @@ def main():
                         # Clear in-memory models
                         ml.models.pop(args.user, None)
                         ml.score_ema.pop(args.user, None)
-                        
-                        state["mode"] = "unenrolled"
-                        state["raw_session_buffer"] = []
+                        with state_lock:  # Task 3A
+                            state["mode"] = "unenrolled"
+                            state["raw_session_buffer"] = []
                         
                         raw_files = ml.get_user_raw_files(args.user)
                         payload = {
@@ -388,6 +391,13 @@ def main():
                             "data": adaptation_metrics
                         }), flush=True)
 
+                elif cmd.get("command") == "SET_PROBE_ENABLED":  # Task 3D
+                    probe_enabled = bool(cmd.get("enabled", False))
+                    print(json.dumps({
+                        "type": "alert",
+                        "data": {"message": f"Probe system {'enabled' if probe_enabled else 'disabled'}"}
+                    }), flush=True)
+
                 elif cmd.get("command") == "WINDOW_FOCUS":
                     is_active = cmd.get("active", True)
                     if capture:
@@ -469,7 +479,7 @@ def main():
                 state["challenge_events"]["key_events"].extend(key_events)
                 return
 
-            result = ml.verify(args.user, features, state["sensitivity"])
+            result = ml.verify(args.user, features, state["sensitivity"], probe_active=probe_enabled)  # Task 3D
             
             if result is None:
                 payload = {
@@ -494,6 +504,9 @@ def main():
             active_count = sum(1 for value in result["metric_votes"].values() if value is not None)
             current_state = orchestrator.process_score(vote_count, active_count)
             
+            model_bundle = ml.models.get(args.user, {})
+            low_confidence = model_bundle.get("low_confidence", False)   # Task 3E
+            session_count  = model_bundle.get("session_count", 0)        # Task 3E
             payload = {
                 "type": "metrics",
                 "data": {
@@ -509,6 +522,8 @@ def main():
                     "mouse_events": mouse_count,
                     "key_events": key_count,
                     "heartbeat": False,
+                    "low_confidence": low_confidence,  # Task 3E
+                    "session_count":  session_count,   # Task 3E
                 }
             }
             print(json.dumps(payload), flush=True)

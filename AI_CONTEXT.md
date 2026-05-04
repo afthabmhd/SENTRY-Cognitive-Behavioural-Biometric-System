@@ -1,8 +1,18 @@
 # Bio-Auth MK2 — Complete AI Context Document
 
+> ⚠️ **STALE — last accurate as of 2026-04-13. This document describes the pre-MK3 codebase.**
+> Key differences from current code:
+> - **Model bundle** was a 4-tuple `(clf_combined, clf_kb, clf_mouse, clf_bs)` — now a `dict` with keys `ensemble`, `per_metric`, `scaler` (5 ensemble + 12 per-metric IsolationForests + StandardScaler).
+> - **`MIN_SESSIONS_REQUIRED`** was described as 30 — now **50** (with a `BASELINE_SESSIONS = 25` low-confidence tier added in MK3).
+> - **Adaptation metrics** (ARM, MRC, HRR, SOR) and the `adapt` sub-model were added after this doc was written.
+> - **`idle_timeout`** field in `state` dict has been removed (was always unused).
+> - **`CalibrationPage.jsx`** and both `bioauth.db` files have been deleted.
+> See `BIOAUTH_MK3_ENGINEERING_PROMPT.md` and the conversation briefing artifact for the live schema.
+
 > **Purpose:** This document provides a complete, self-contained technical reference for an AI assistant (or developer) to fully understand, debug, and extend the Bio-Auth MK2 project without access to any other files. Every section is exhaustive and precise.
 
 ---
+
 
 ## 1. Project Overview & Purpose
 

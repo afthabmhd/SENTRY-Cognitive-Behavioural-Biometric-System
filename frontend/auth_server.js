@@ -30,17 +30,9 @@ const db = new sqlite3.Database(dbPath, (err) => {
     }
 });
 
-// Seed an admin account if DB is empty
-db.get("SELECT COUNT(*) as count FROM users", (err, row) => {
-    if (!err && row.count === 0) {
-        bcrypt.hash('admin123', 10, (err, hash) => {
-            if (!err) {
-                db.run('INSERT INTO users (username, password) VALUES (?, ?)', ['adm_alpha', hash]);
-                console.log('[Auth Server] Seeded default user: adm_alpha / admin123');
-            }
-        });
-    }
-});
+// Task 5B — no seed user; first-run registration is handled by the React frontend
+// (When GET /api/users returns [], AuthPage auto-opens the register modal)
+
 
 // --- ROUTES ---
 
@@ -103,7 +95,19 @@ app.post('/api/login', (req, res) => {
     });
 });
 
-app.get('/api/users', (req, res) => {
+// Task 5C — internal token middleware for sensitive endpoints
+const INTERNAL_TOKEN = process.env.BIOAUTH_INTERNAL_TOKEN || '';
+
+function requireInternalToken(req, res, next) {
+    if (!INTERNAL_TOKEN) return next(); // dev mode fallback: no token required
+    const provided = req.headers['x-internal-token'];
+    if (provided !== INTERNAL_TOKEN) {
+        return res.status(401).json({ error: 'Unauthorized' });
+    }
+    return next();
+}
+
+app.get('/api/users', requireInternalToken, (req, res) => {
     // For the Admin drawer to list identities
     db.all('SELECT username, created_at FROM users', [], (err, rows) => {
         if (err) return res.status(500).json({ error: 'Database error' });
@@ -111,7 +115,7 @@ app.get('/api/users', (req, res) => {
     });
 });
 
-app.delete('/api/users/:username', (req, res) => {
+app.delete('/api/users/:username', requireInternalToken, (req, res) => {
     const { username } = req.params;
 
     // Prevent deleting the last user (lockout protection)

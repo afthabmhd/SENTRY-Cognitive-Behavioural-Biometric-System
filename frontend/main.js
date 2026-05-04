@@ -1,13 +1,24 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
+const fs   = require('fs');
+const { randomUUID } = require('crypto');
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 
 let mainWindow;
-let lockWindow = null;
-let pythonProcess = null;
-let lockEnabled = false;
-let lockWatchdog = null;
+let lockWindow      = null;
+let pythonProcess   = null;
+let lockEnabled     = true;
+let lockWatchdog    = null;
+let lastActiveUser  = '__INACTIVE__';       // track for respawn re-send
+let respawnCount    = 0;
+let respawnWindowStart = 0;
+let lastTelemetryAt = 0;                    // Task 5E watchdog
+let backendOnline   = false;
+
+// Task 5C — shared secret token (generated fresh each launch)
+const internalToken = randomUUID();
+
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Part H  —  Lock Window
@@ -149,10 +160,26 @@ class ProbeScheduler {
             direction: angle,
         }));
 
+        // Task 4A — also notify renderer so ProbeIndicator can render the stimulus
+        win = this._getWin();
+        if (win && !win.isDestroyed()) {
+            // Convert screen-space target coords to window-relative coords
+            const winBounds = win.getBounds();
+            const winRelX = target.x - winBounds.x;
+            const winRelY = target.y - winBounds.y;
+            win.webContents.send('probe-start', {
+                x: winRelX,
+                y: winRelY,
+                duration: this._PROBE_DURATION_MS,
+            });
+        }
+
         // After window closes, notify Python to compute adaptation metrics
         setTimeout(() => {
             this._send(JSON.stringify({ command: 'PROBE_END', probe_id }));
             this._probeActive = false;
+            const w = this._getWin();
+            if (w && !w.isDestroyed()) w.webContents.send('probe-end', {});
         }, this._PROBE_DURATION_MS);
     }
 }
@@ -184,9 +211,43 @@ app.whenReady().then(() => {
 
     // Start Python Backend Daemon & Node Auth Middleware
     const { spawn } = require('child_process');
-    const pythonPath = path.join(__dirname, '..', 'venv', 'Scripts', 'python.exe');
-    const scriptPath = path.join(__dirname, '..', 'main.py');
+
+    // Task 2D — pass writable user-data dir to Python so .pkl and data files
+    // land in a writable location in packaged builds.
+    const bioauthDataDir = app.getPath('userData');
+    const scriptPath     = path.join(__dirname, '..', 'main.py');
     const authScriptPath = path.join(__dirname, 'auth_server.js');
+
+    // Task 3B — robust Python executable resolution
+    function resolvePythonPath() {
+        const candidates = [
+            path.join(__dirname, '..', 'venv', 'Scripts', 'python.exe'), // Windows venv
+            path.join(__dirname, '..', 'venv', 'bin', 'python3'),         // Unix venv
+            'python3',
+            'python',
+        ];
+        for (const candidate of candidates) {
+            try {
+                // For absolute paths check existence; for bare names trust PATH
+                if (path.isAbsolute(candidate)) {
+                    if (fs.existsSync(candidate)) { return candidate; }
+                } else {
+                    return candidate; // will fail at spawn if not on PATH
+                }
+            } catch (_) { /* skip */ }
+        }
+        return null;
+    }
+
+    const pythonPath = resolvePythonPath();
+    console.log(`[Electron] Resolved Python: ${pythonPath}`);
+
+    if (!pythonPath) {
+        dialog.showErrorBox(
+            'Bio-Auth — Python Not Found',
+            'Could not locate a Python executable.\n\nEnsure the virtual environment is set up at venv/ relative to main.py, or that python3 is on your PATH.'
+        );
+    }
 
     let authProcess;
 
@@ -197,11 +258,15 @@ app.whenReady().then(() => {
         }
     };
 
-    const probeScheduler = new ProbeScheduler(sendToPython, () => mainWindow);
-
-    try {
-        // -u unbuffers stdout/stderr so we get real-time IPC
-        pythonProcess = spawn(pythonPath, ['-u', scriptPath, '--user', '__INACTIVE__']);
+    // Task 3C — spawn (and re-spawn) Python process
+    function spawnPython(userArg = '__INACTIVE__') {
+        if (!pythonPath) return;
+        lastActiveUser = userArg;
+        pythonProcess = spawn(
+            pythonPath,
+            ['-u', scriptPath, '--user', userArg],
+            { env: { ...process.env, BIOAUTH_DATA_DIR: bioauthDataDir, BIOAUTH_INTERNAL_TOKEN: internalToken } }
+        );
 
         let stdoutBuffer = '';
 
@@ -220,9 +285,14 @@ app.whenReady().then(() => {
                     const parsed = JSON.parse(trimmed);
 
                     if (parsed.type === 'metrics' && mainWindow) {
+                        // Task 5E — update telemetry heartbeat
+                        lastTelemetryAt = Date.now();
+                        if (!backendOnline) {
+                            backendOnline = true;
+                            mainWindow.webContents.send('backend-status', { status: 'online' });
+                        }
                         mainWindow.webContents.send('telemetry-data', parsed.data);
 
-                        // Part H: trigger lock window when state=LOCK and lock is enabled
                         if (parsed.data?.state === 'LOCK' && lockEnabled) {
                             triggerLock();
                         }
@@ -241,9 +311,39 @@ app.whenReady().then(() => {
         });
 
         pythonProcess.stderr.on('data', (data) => console.error(`[Bio-Auth Err]: ${data.toString()}`));
+
+        // Task 3C — respawn on unexpected exit (cap: 3 within 60s)
+        pythonProcess.on('exit', (code, signal) => {
+            if (code === 0 || signal === 'SIGTERM') return; // intentional exit
+            const now = Date.now();
+            if (now - respawnWindowStart > 60000) { respawnCount = 0; respawnWindowStart = now; }
+            respawnCount++;
+            if (respawnCount > 3) {
+                console.error('[Electron] Python crashed 3 times in 60s — not respawning.');
+                if (mainWindow) mainWindow.webContents.send('sentinel-alert', { message: 'SYSTEM: Backend crashed repeatedly. Restart the application.' });
+                return;
+            }
+            console.warn(`[Electron] Python exited unexpectedly (code ${code}). Respawning in 1.5s (attempt ${respawnCount}/3)...`);
+            if (mainWindow) mainWindow.webContents.send('sentinel-alert', { message: `SYSTEM: Backend reconnecting (attempt ${respawnCount}/3)...` });
+            setTimeout(() => {
+                spawnPython(lastActiveUser);
+                // Re-send last known user and lock state
+                setTimeout(() => {
+                    sendToPython(JSON.stringify({ command: 'SET_USER', user: lastActiveUser }));
+                    sendToPython(JSON.stringify({ command: 'SET_LOCK_ENABLED', enabled: lockEnabled }));
+                }, 500);
+            }, 1500);
+        });
+    }
+
+    const probeScheduler = new ProbeScheduler(sendToPython, () => mainWindow);
+
+    try {
+        spawnPython('__INACTIVE__');
     } catch (e) {
         console.error('Failed to spawn Python process.', e);
     }
+
 
     try {
         console.log('[Electron] Spawning isolated Auth Middleware...');
@@ -254,13 +354,67 @@ app.whenReady().then(() => {
         console.error('Failed to spawn Node Auth Middleware.', e);
     }
 
+    // Task 5E — telemetry watchdog: send offline/online status to renderer
+    const telemetryWatchdog = setInterval(() => {
+        if (!mainWindow) return;
+        const stale = Date.now() - lastTelemetryAt > 15000 && lastTelemetryAt > 0;
+        if (stale && backendOnline) {
+            backendOnline = false;
+            mainWindow.webContents.send('backend-status', { status: 'offline' });
+        }
+    }, 10000);
+
+    // Task 5D — session persistence helpers
+    const sessionFile = path.join(app.getPath('userData'), 'session.json');
+    ipcMain.handle('session-read', () => {
+        try {
+            if (!fs.existsSync(sessionFile)) return null;
+            const data = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+            if (data.expiry && Date.now() > data.expiry) {
+                fs.unlinkSync(sessionFile);
+                return null;
+            }
+            return data;
+        } catch (_) { return null; }
+    });
+    ipcMain.handle('session-write', (_e, username) => {
+        const data = { username, expiry: Date.now() + 24 * 60 * 60 * 1000 };
+        fs.writeFileSync(sessionFile, JSON.stringify(data));
+        lastActiveUser = username;
+    });
+    ipcMain.handle('session-clear', () => {
+        try { fs.unlinkSync(sessionFile); } catch (_) {}
+    });
+
+    // Task 5F — forensic log persistence helpers (max 500 entries)
+    const logFile = path.join(app.getPath('userData'), 'sentry_events.json');
+    ipcMain.handle('log-read', () => {
+        try {
+            if (!fs.existsSync(logFile)) return [];
+            return JSON.parse(fs.readFileSync(logFile, 'utf8'));
+        } catch (_) { return []; }
+    });
+    ipcMain.handle('log-append', (_e, entries) => {
+        try {
+            let existing = [];
+            if (fs.existsSync(logFile)) existing = JSON.parse(fs.readFileSync(logFile, 'utf8'));
+            const merged = [...existing, ...entries].slice(-500);
+            fs.writeFileSync(logFile, JSON.stringify(merged));
+        } catch (_) {}
+    });
+
+    // Task 5C — expose internal token to renderer
+    ipcMain.handle('get-internal-token', () => internalToken);
+
     // Clean up on exit
     app.on('before-quit', () => {
+        clearInterval(telemetryWatchdog);
         probeScheduler.enable(false);
         stopLockWatchdog();
-        if (pythonProcess) pythonProcess.kill();
+        if (pythonProcess) pythonProcess.kill('SIGTERM');
         if (authProcess) authProcess.kill();
     });
+
 
     // ── IPC handlers ─────────────────────────────────────────────────────────
 
@@ -273,10 +427,11 @@ app.whenReady().then(() => {
                 lockEnabled = !!cmd.enabled;
             }
 
-            // SET_PROBE_ENABLED toggles the probe scheduler without going to Python
+            // SET_PROBE_ENABLED toggles the probe scheduler and notifies Python (Task 3D)
             if (cmd.command === 'SET_PROBE_ENABLED') {
                 probeScheduler.enable(!!cmd.enabled);
-                return; // don't forward probe toggle to Python
+                sendToPython(commandStr); // Python needs to know to gate the adapt sub-model
+                return;
             }
 
             // TRIGGER_LOCK is a frontend-only signal to open the lock window
@@ -304,6 +459,15 @@ app.whenReady().then(() => {
         }
     });
 
+    // Harden against dismissal while locked — block main window close
+    mainWindow.on('close', (event) => {
+        if (lockWindow && !lockWindow.isDestroyed()) {
+            event.preventDefault();
+            lockWindow.show();
+            lockWindow.focus();
+        }
+    });
+
     // Window focus tracking
     mainWindow.on('focus', () => sendToPython(JSON.stringify({ command: 'WINDOW_FOCUS', active: true })));
     mainWindow.on('blur',  () => sendToPython(JSON.stringify({ command: 'WINDOW_FOCUS', active: false })));
@@ -311,6 +475,15 @@ app.whenReady().then(() => {
     app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) app.emit('ready');
     });
+});
+
+// Block app-level quit while lock window is active
+app.on('before-quit', (event) => {
+    if (lockWindow && !lockWindow.isDestroyed()) {
+        event.preventDefault();
+        lockWindow.show();
+        lockWindow.focus();
+    }
 });
 
 app.on('window-all-closed', () => {

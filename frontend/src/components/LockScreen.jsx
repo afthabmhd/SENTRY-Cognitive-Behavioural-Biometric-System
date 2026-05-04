@@ -1,29 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 
-const PUZZLE_CORPUS = [
-    { q: "14 + 27 \u2212 8 = ?",  answer: 33, distractors: [31, 35, 29] },
-    { q: "6 \u00d7 4 + 11 = ?",   answer: 35, distractors: [33, 37, 31] },
-    { q: "52 \u2212 17 + 9 = ?",  answer: 44, distractors: [42, 46, 38] },
-    { q: "8 \u00d7 7 \u2212 19 = ?",   answer: 37, distractors: [35, 39, 33] },
-    { q: "33 + 45 \u2212 16 = ?", answer: 62, distractors: [60, 64, 58] },
-    { q: "9 \u00d7 6 \u2212 23 = ?",   answer: 31, distractors: [29, 33, 27] },
-    { q: "71 \u2212 28 + 14 = ?", answer: 57, distractors: [55, 59, 53] },
-    { q: "7 \u00d7 8 + 6 = ?",    answer: 62, distractors: [60, 64, 58] },
-    { q: "45 + 38 \u2212 21 = ?", answer: 62, distractors: [60, 64, 56] },
-    { q: "12 \u00d7 4 \u2212 17 = ?",  answer: 31, distractors: [29, 33, 27] },
-    { q: "84 \u2212 36 + 19 = ?", answer: 67, distractors: [65, 69, 63] },
-    { q: "11 \u00d7 5 \u2212 14 = ?",  answer: 41, distractors: [39, 43, 37] },
-];
+// ─────────────────────────────────────────────────────────────────────────────
+//  Helpers
+// ─────────────────────────────────────────────────────────────────────────────
 
-function pickQuestions(n = 3) {
-    const shuffled = [...PUZZLE_CORPUS].sort(() => Math.random() - 0.5);
-    return shuffled.slice(0, n).map(q => ({
-        ...q,
-        options: [...q.distractors, q.answer].sort(() => Math.random() - 0.5)
-    }));
-}
-
-function generateTargetPositions(count, screenW, screenH, minDist = 200, padding = 80) {
+function generateTargetPositions(count, screenW, screenH, minDist = 200, padding = 90) {
     const positions = [];
     let attempts = 0;
     while (positions.length < count && attempts < 1000) {
@@ -36,31 +17,45 @@ function generateTargetPositions(count, screenW, screenH, minDist = 200, padding
     return positions;
 }
 
+// Reaction tap positions — 3 taps, each displayed one at a time, timeout = 4s per tap
+const REACTION_TAPS = 3;
+const REACTION_TIMEOUT_MS = 4000;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Main component
+// ─────────────────────────────────────────────────────────────────────────────
+
 export default function LockScreen() {
     const [stage, setStage] = useState('LOCKED');
+    // MOUSE_TASK state
     const [targetIndex, setTargetIndex] = useState(0);
     const [targets, setTargets] = useState([]);
-    const [questions, setQuestions] = useState([]);
-    const [questionIndex, setQuestionIndex] = useState(0);
-    const [questionTimer, setQuestionTimer] = useState(12);
+    // REACTION_TASK state
+    const [reactionTargets, setReactionTargets] = useState([]);
+    const [reactionIndex, setReactionIndex] = useState(0);
+    const [reactionTimeLeft, setReactionTimeLeft] = useState(REACTION_TIMEOUT_MS);
+    const [reactionFailedFlag, setReactionFailedFlag] = useState(false); // flag only — does NOT skip remaining taps
+    // Shared
     const [failResult, setFailResult] = useState(null);
     const [countdown, setCountdown] = useState(5);
-    const [wrongAnswer, setWrongAnswer] = useState(false);
+
     const screenW = window.screen.width;
     const screenH = window.screen.height;
-    const timerRef = useRef(null);
+    const reactionTimerRef = useRef(null);
 
-    // Reset challenge when Electron signals
+    // ── Reset when Electron signals ──────────────────────────────────────────
     useEffect(() => {
         if (!window.electronAPI?.onResetChallenge) return;
         const unsub = window.electronAPI.onResetChallenge(() => {
             setStage('LOCKED');
             setTargetIndex(0);
+            setReactionIndex(0);
+            setReactionFailedFlag(false);
         });
         return () => unsub?.();
     }, []);
 
-    // Challenge result handler
+    // ── Challenge result from Python ─────────────────────────────────────────
     useEffect(() => {
         if (!window.electronAPI?.onChallengeResult) return;
         const unsub = window.electronAPI.onChallengeResult((result) => {
@@ -75,21 +70,27 @@ export default function LockScreen() {
         return () => unsub?.();
     }, []);
 
-    // Per-question countdown timer
+    // ── Reaction task per-tap countdown ─────────────────────────────────────
     useEffect(() => {
-        if (stage !== 'PUZZLE_TASK') return;
-        setQuestionTimer(12);
-        timerRef.current = setInterval(() => {
-            setQuestionTimer(t => {
-                if (t <= 1) { advanceQuestion(); return 12; }
-                return t - 1;
+        if (stage !== 'REACTION_TASK') return;
+        setReactionTimeLeft(REACTION_TIMEOUT_MS);
+        reactionTimerRef.current = setInterval(() => {
+            setReactionTimeLeft(t => {
+                if (t <= 50) {
+                    // Timed out — mark as failed but advance to next tap (do NOT score yet)
+                    clearInterval(reactionTimerRef.current);
+                    setReactionFailedFlag(true);
+                    advanceReaction(true); // timeout = true
+                    return REACTION_TIMEOUT_MS;
+                }
+                return t - 50;
             });
-        }, 1000);
-        return () => clearInterval(timerRef.current);
+        }, 50);
+        return () => clearInterval(reactionTimerRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [stage, questionIndex]);
+    }, [stage, reactionIndex]);
 
-    // Failed countdown — auto-reset to LOCKED
+    // ── FAILED countdown — auto-reset to LOCKED ──────────────────────────────
     useEffect(() => {
         if (stage !== 'FAILED') return;
         const t = setInterval(() => {
@@ -99,8 +100,9 @@ export default function LockScreen() {
                     window.electronAPI?.triggerUnlockFailed?.();
                     setStage('LOCKED');
                     setTargetIndex(0);
+                    setReactionIndex(0);
+                    setReactionFailedFlag(false);
                     setFailResult(null);
-                    setWrongAnswer(false);
                     return 5;
                 }
                 return c - 1;
@@ -109,46 +111,57 @@ export default function LockScreen() {
         return () => clearInterval(t);
     }, [stage]);
 
+    // ── Begin challenge ──────────────────────────────────────────────────────
     const beginVerification = useCallback(() => {
-        const pos = generateTargetPositions(6, screenW, screenH);
-        setTargets(pos);
+        const mousePos = generateTargetPositions(6, screenW, screenH);
+        const reactionPos = generateTargetPositions(REACTION_TAPS, screenW, screenH, 250);
+        setTargets(mousePos);
         setTargetIndex(0);
-        setQuestions(pickQuestions(3));
-        setQuestionIndex(0);
+        setReactionTargets(reactionPos);
+        setReactionIndex(0);
+        setReactionFailedFlag(false);
         window.electronAPI?.sendCommand(JSON.stringify({ command: 'START_CHALLENGE' }));
         setStage('MOUSE_TASK');
     }, [screenW, screenH]);
 
+    // ── MOUSE_TASK: click advances target, last click → REACTION_TASK ────────
     const handleTargetClick = useCallback(() => {
         setTargetIndex(i => {
             const next = i + 1;
             if (next >= 6) {
-                setTimeout(() => setStage('PUZZLE_TASK'), 400);
+                setTimeout(() => setStage('REACTION_TASK'), 300);
             }
             return next;
         });
     }, []);
 
-    const advanceQuestion = useCallback((selectedAnswer) => {
-        clearInterval(timerRef.current);
-        const currentQ = questions[questionIndex];
-        // If a specific answer was provided, check correctness
-        if (selectedAnswer !== undefined && selectedAnswer !== null && currentQ && selectedAnswer !== currentQ.answer) {
-            // Wrong answer — go straight to scoring (will count as failed session)
-            setWrongAnswer(true);
-            setStage('SCORING');
-            window.electronAPI?.sendCommand(JSON.stringify({ command: 'SCORE_CHALLENGE' }));
-            return;
+    // ── REACTION_TASK: advance tap (timeout or click) ─────────────────────────
+    // Called with timedOut=true when the timer expires, timedOut=false on click
+    const advanceReaction = useCallback((timedOut = false) => {
+        clearInterval(reactionTimerRef.current);
+        if (timedOut) {
+            setReactionFailedFlag(true); // record miss, but keep going
         }
-        setQuestionIndex(qi => {
-            if (qi >= 2) {
-                setStage('SCORING');
-                window.electronAPI?.sendCommand(JSON.stringify({ command: 'SCORE_CHALLENGE' }));
-                return qi;
+        setReactionIndex(ri => {
+            const next = ri + 1;
+            if (next >= REACTION_TAPS) {
+                // All taps done — fire scoring regardless of misses
+                setTimeout(() => {
+                    setStage('SCORING');
+                    window.electronAPI?.sendCommand(JSON.stringify({ command: 'SCORE_CHALLENGE' }));
+                }, 200);
             }
-            return qi + 1;
+            return next;
         });
-    }, [questions, questionIndex]);
+    }, []);
+
+    const handleReactionClick = useCallback(() => {
+        advanceReaction(false);
+    }, [advanceReaction]);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    //  Render
+    // ─────────────────────────────────────────────────────────────────────────
 
     if (stage === 'LOCKED') return (
         <div style={styles.root}>
@@ -172,7 +185,7 @@ export default function LockScreen() {
             <div style={styles.noise} />
             <div style={styles.hud}>
                 <span style={styles.hudLabel}>Task 1 of 2 — Click all targets</span>
-                <span style={styles.hudCount}>{targetIndex + 1} / 6</span>
+                <span style={styles.hudCount}>{Math.min(targetIndex + 1, 6)} / 6</span>
             </div>
             {targets[targetIndex] && targetIndex < 6 && (
                 <Target
@@ -185,30 +198,40 @@ export default function LockScreen() {
         </div>
     );
 
-    if (stage === 'PUZZLE_TASK') {
-        const q = questions[questionIndex];
+    if (stage === 'REACTION_TASK') {
+        const tap = reactionTargets[reactionIndex];
+        const timerPct = (reactionTimeLeft / REACTION_TIMEOUT_MS) * 100;
         return (
             <div style={styles.root}>
                 <div style={styles.noise} />
                 <div style={styles.hud}>
-                    <span style={styles.hudLabel}>Task 2 of 2 — Answer the questions</span>
-                    <span style={styles.hudTimer}>{questionTimer}s</span>
+                    <span style={styles.hudLabel}>Task 2 of 2 — React &amp; tap</span>
+                    <span style={styles.hudCount}>{Math.min(reactionIndex + 1, REACTION_TAPS)} / {REACTION_TAPS}</span>
                 </div>
-                <div style={styles.center}>
-                    <p style={styles.qProgress}>Question {questionIndex + 1} of 3</p>
-                    <h2 style={styles.question}>{q?.q}</h2>
-                    <div style={styles.options}>
-                        {q?.options.map((opt, i) => (
-                            <button
-                                key={i}
-                                style={styles.optionBtn}
-                                onClick={() => advanceQuestion(opt)}
-                            >
-                                {opt}
-                            </button>
-                        ))}
-                    </div>
+
+                {/* Timer bar */}
+                <div style={styles.timerBarTrack}>
+                    <div style={{
+                        ...styles.timerBarFill,
+                        width: `${timerPct}%`,
+                        background: timerPct > 50 ? '#22c55e' : timerPct > 20 ? '#f59e0b' : '#ef4444',
+                    }} />
                 </div>
+
+                <div style={styles.reactionHint}>
+                    <span style={{ color: '#64748b', fontSize: 13, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+                        Click the target as quickly as you can
+                    </span>
+                </div>
+
+                {tap && reactionIndex < REACTION_TAPS && (
+                    <ReactionTarget
+                        key={`r-${reactionIndex}`}
+                        x={tap.x}
+                        y={tap.y}
+                        onClick={handleReactionClick}
+                    />
+                )}
             </div>
         );
     }
@@ -230,7 +253,7 @@ export default function LockScreen() {
                 <FailIcon />
                 <h1 style={{ ...styles.heading, color: '#ef4444' }}>Verification Failed</h1>
                 <p style={styles.sub}>
-                    {wrongAnswer ? 'Incorrect answer detected.' : 'Identity could not be confirmed.'}
+                    {reactionFailedFlag ? 'Reaction pattern did not match your baseline.' : 'Identity could not be confirmed.'}
                 </p>
                 {failResult && (
                     <p style={styles.voteDetail}>
@@ -246,7 +269,9 @@ export default function LockScreen() {
     return null;
 }
 
-// --- Sub-components ---
+// ─────────────────────────────────────────────────────────────────────────────
+//  Sub-components
+// ─────────────────────────────────────────────────────────────────────────────
 
 function Target({ x, y, onClick }) {
     return (
@@ -268,12 +293,34 @@ function Target({ x, y, onClick }) {
                 justifyContent: 'center',
             }}
         >
-            <div style={{
-                width: 12,
-                height: 12,
+            <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#22c55e' }} />
+        </div>
+    );
+}
+
+// Reaction target — larger, more urgent visual than the mouse task target
+function ReactionTarget({ x, y, onClick }) {
+    return (
+        <div
+            onClick={onClick}
+            style={{
+                position: 'fixed',
+                left: x - 34,
+                top: y - 34,
+                width: 68,
+                height: 68,
                 borderRadius: '50%',
-                background: '#22c55e',
-            }} />
+                background: 'rgba(251,191,36,0.12)',
+                border: '2.5px solid #fbbf24',
+                boxShadow: '0 0 20px rgba(251,191,36,0.35)',
+                cursor: 'crosshair',
+                animation: 'reactionPulse 0.7s ease-in-out infinite',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+            }}
+        >
+            <div style={{ width: 16, height: 16, borderRadius: '50%', background: '#fbbf24' }} />
         </div>
     );
 }
@@ -312,7 +359,9 @@ function Spinner() {
     );
 }
 
-// --- Styles ---
+// ─────────────────────────────────────────────────────────────────────────────
+//  Styles
+// ─────────────────────────────────────────────────────────────────────────────
 
 const styles = {
     root: {
@@ -367,18 +416,28 @@ const styles = {
     hudLabel: { color: '#64748b' },
     hudCount: { color: '#22c55e', fontWeight: 500 },
     hudTimer: { color: '#f59e0b', fontWeight: 500, fontSize: 15 },
-    qProgress: { color: '#64748b', fontSize: 13, letterSpacing: '0.08em', textTransform: 'uppercase', margin: '0 0 24px' },
-    question: { fontSize: 42, fontWeight: 200, letterSpacing: '0.02em', margin: '0 0 48px', color: '#f1f5f9' },
-    options: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, width: 400 },
-    optionBtn: {
-        padding: '20px 0',
-        background: 'rgba(255,255,255,0.04)',
-        border: '1px solid rgba(255,255,255,0.1)',
-        borderRadius: 8,
-        color: '#e2e8f0',
-        fontSize: 24, fontWeight: 300,
-        cursor: 'pointer',
-        transition: 'all 0.15s',
+    timerBarTrack: {
+        position: 'fixed',
+        top: 64,
+        left: 48,
+        right: 48,
+        height: 3,
+        background: 'rgba(255,255,255,0.08)',
+        borderRadius: 2,
+        overflow: 'hidden',
+    },
+    timerBarFill: {
+        height: '100%',
+        borderRadius: 2,
+        transition: 'width 0.05s linear, background 0.3s ease',
+    },
+    reactionHint: {
+        position: 'fixed',
+        bottom: 40,
+        left: 0,
+        right: 0,
+        display: 'flex',
+        justifyContent: 'center',
     },
     voteDetail: { color: '#64748b', fontSize: 13, margin: '8px 0 0' },
     countdownText: { color: '#475569', fontSize: 14, marginTop: 32 },

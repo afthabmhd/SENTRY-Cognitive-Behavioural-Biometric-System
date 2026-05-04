@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { ScatterChart, Scatter, XAxis, YAxis, CartesianGrid, ResponsiveContainer, Radar, RadarChart, PolarGrid, PolarAngleAxis, AreaChart, Area } from 'recharts';
-import { AlertTriangle, Lock, Settings, Shield, X } from 'lucide-react';
+import { AlertTriangle, Lock, Settings, Shield, X, Wifi, WifiOff } from 'lucide-react';
 import EnrollmentTasks from './EnrollmentTasks';
 import UnlockChallenge from './UnlockChallenge';
+import ProbeIndicator from './ProbeIndicator';
 
 const METRIC_NAMES = ['SE', 'KDV', 'DFT', 'HHE', 'PAR', 'MJA', 'SWV', 'ECR'];
 const TARGET_TRAINING_SESSIONS = 50;
+const BASELINE_SESSIONS = 25; // Task 3E
 
 const SensitivitySlider = ({ label, value, onChange }) => (
     <div style={{ marginBottom: '15px', padding: '10px', background: 'rgba(255,255,255,0.05)', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.1)' }}>
@@ -46,18 +48,31 @@ const SentinelDashboard = ({ userId, onLogout }) => {
     const [currentOverallState, setCurrentOverallState] = useState('UNENROLLED');
     const [showSettings, setShowSettings] = useState(false);
     const [sensitivity, setSensitivity] = useState({ mouse: 1.0, typing: 1.0, scroll: 1.0, backspace: 1.0 });
-    const [lockEnabled, setLockEnabled] = useState(false);
+    const [lockEnabled, setLockEnabled] = useState(true);
     const [lockThreshold, setLockThreshold] = useState(3);
     const [metricVotes, setMetricVotes] = useState({});
     const [showChallenge, setShowChallenge] = useState(false);
     const [lastSessionSeq, setLastSessionSeq] = useState(0);
     const [lastEventCounts, setLastEventCounts] = useState({ mouse: 0, key: 0 });
     const [probeEnabled, setProbeEnabled] = useState(false);
+    const [backendOffline, setBackendOffline] = useState(false);  // Task 5E
+    const [lowConfidence, setLowConfidence] = useState(false);    // Task 3E
+    const [sessionCount, setSessionCount] = useState(0);          // Task 3E
+    const [lockPaused, setLockPaused] = useState(false);
+    const [pauseCountdown, setPauseCountdown] = useState('');
+    const [showPausePicker, setShowPausePicker] = useState(false);
     const lockEnabledRef = useRef(lockEnabled);
+    const lockPausedRef  = useRef(false);                            // mirror of lockPaused for closure access
+    const logDebounceRef = useRef(null);                          // Task 5F
+    const pauseTimerRef = useRef(null);
 
     useEffect(() => {
         lockEnabledRef.current = lockEnabled;
     }, [lockEnabled]);
+
+    useEffect(() => {
+        lockPausedRef.current = lockPaused;
+    }, [lockPaused]);
 
     const handleSensitivityChange = (key, value) => {
         const newValue = parseFloat(value);
@@ -66,6 +81,40 @@ const SentinelDashboard = ({ userId, onLogout }) => {
             window.electronAPI?.sendCommand(JSON.stringify({ command: 'SET_SENSITIVITY', config: next }));
             return next;
         });
+    };
+
+    const pauseLock = (minutes) => {
+        setShowPausePicker(false);
+        const endsAt = minutes ? Date.now() + minutes * 60 * 1000 : null;
+        setLockPaused(true);
+        window.electronAPI?.sendCommand(JSON.stringify({ command: 'SET_LOCK_ENABLED', enabled: false }));
+        if (pauseTimerRef.current) clearInterval(pauseTimerRef.current);
+        pauseTimerRef.current = setInterval(() => {
+            if (endsAt && Date.now() >= endsAt) {
+                resumeLock();
+            } else if (endsAt) {
+                const remaining = Math.ceil((endsAt - Date.now()) / 1000);
+                const mins = Math.floor(remaining / 60);
+                const secs = remaining % 60;
+                setPauseCountdown(`${mins}:${secs.toString().padStart(2, '0')}`);
+            } else {
+                setPauseCountdown('∞');
+            }
+        }, 1000);
+        // Set initial countdown immediately
+        if (minutes) {
+            setPauseCountdown(`${minutes}:00`);
+        } else {
+            setPauseCountdown('∞');
+        }
+    };
+
+    const resumeLock = () => {
+        setLockPaused(false);
+        setPauseCountdown('');
+        setShowPausePicker(false);
+        if (pauseTimerRef.current) { clearInterval(pauseTimerRef.current); pauseTimerRef.current = null; }
+        window.electronAPI?.sendCommand(JSON.stringify({ command: 'SET_LOCK_ENABLED', enabled: lockEnabled }));
     };
 
     const radarData = [
@@ -84,6 +133,7 @@ const SentinelDashboard = ({ userId, onLogout }) => {
         }
 
         window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_USER', user: userId }));
+        window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_LOCK_ENABLED', enabled: true }));
 
         const unsubscribeTelemetry = window.electronAPI.onTelemetryData((data) => {
             const {
@@ -97,7 +147,13 @@ const SentinelDashboard = ({ userId, onLogout }) => {
                 mouse_events = 0,
                 key_events = 0,
                 heartbeat = false,
+                low_confidence = false,  // Task 3E
+                session_count = 0,       // Task 3E
             } = data;
+
+            // Task 3E — update confidence indicators
+            setLowConfidence(low_confidence);
+            setSessionCount(session_count);
 
             setKeyboardDots((previous) => {
                 const next = [...previous.slice(1)];
@@ -144,7 +200,7 @@ const SentinelDashboard = ({ userId, onLogout }) => {
                 setLastSessionSeq(session_seq);
                 setLastEventCounts({ mouse: mouse_events, key: key_events });
             }
-            if (state === 'LOCK' && lockEnabledRef.current) {
+            if (state === 'LOCK' && lockEnabledRef.current && !lockPausedRef.current) {
                 setShowChallenge(true);
             }
 
@@ -155,7 +211,18 @@ const SentinelDashboard = ({ userId, onLogout }) => {
                     : heartbeat
                         ? `Heartbeat #${session_seq}: idle slice (mouse ${mouse_events}, key ${key_events})`
                         : `Telemetry #${session_seq}: Z ${z_score.toFixed(2)} | Votes ${vote_count}/${vote_active || 0} | events m${mouse_events}/k${key_events}`;
-            setLogs((previous) => [`[${new Date().toLocaleTimeString()}] ${logMsg}`, ...previous].slice(0, 50));
+            const newEntry = `[${new Date().toLocaleTimeString()}] ${logMsg}`;
+            setLogs((previous) => {
+                const next = [newEntry, ...previous].slice(0, 50);
+                // Task 5F: debounced write (only on significant events or every 10s)
+                if (state === 'LOCK' || state === 'RISK' || !heartbeat) {
+                    if (logDebounceRef.current) clearTimeout(logDebounceRef.current);
+                    logDebounceRef.current = setTimeout(() => {
+                        window.electronAPI?.logAppend?.([newEntry]);
+                    }, heartbeat ? 10000 : 500);
+                }
+                return next;
+            });
 
             if (state === 'TRAINING') {
                 setTrainingMode(true);
@@ -172,7 +239,8 @@ const SentinelDashboard = ({ userId, onLogout }) => {
         });
 
         const unsubscribeAlert = window.electronAPI.onSentinelAlert((data) => {
-            setLogs((previous) => [`[!] ${data.message}`, ...previous].slice(0, 50));
+            const alertEntry = `[!] ${data.message}`;
+            setLogs((previous) => [alertEntry, ...previous].slice(0, 50));
             if (data.message.includes('DETECTED')) {
                 setAnomaly(true);
             }
@@ -184,10 +252,25 @@ const SentinelDashboard = ({ userId, onLogout }) => {
             )
         );
 
+        // Task 5E — backend offline watchdog
+        const unsubscribeStatus = window.electronAPI.onBackendStatus?.((data) => {
+            setBackendOffline(data.status === 'offline');
+        });
+
+        // Task 5F — load historical log on mount
+        window.electronAPI.logRead?.().then((history) => {
+            if (history && history.length > 0) {
+                setLogs((previous) => [...history.slice(-50), ...previous].slice(0, 50));
+            }
+        });
+
         return () => {
             unsubscribeTelemetry?.();
             unsubscribeAlert?.();
             unsubscribeProbe?.();
+            unsubscribeStatus?.();
+            if (logDebounceRef.current) clearTimeout(logDebounceRef.current);
+            if (pauseTimerRef.current) clearInterval(pauseTimerRef.current);
         };
     }, [userId]);
 
@@ -204,38 +287,21 @@ const SentinelDashboard = ({ userId, onLogout }) => {
     const trainingReady = trainingCount >= TARGET_TRAINING_SESSIONS;
 
     return (
+        <>
+        <ProbeIndicator />
         <div style={styles.container}>
             <nav style={styles.nav}>
                 <div style={styles.navBrand}>SENTRY <span style={{ color: 'var(--text-dim)', fontSize: '0.9rem', marginLeft: '8px' }}>Biometric Guard</span></div>
 
                 <div style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', gap: '15px' }}>
-                        <button
-                            className="btn-glow"
-                            style={{ backgroundColor: 'transparent', borderColor: 'var(--border-light)', padding: '8px 15px', fontSize: '0.8rem' }}
-                            onClick={() => setShowSettings((value) => !value)}
-                        >
-                            <Settings size={14} style={{ marginRight: '8px', verticalAlign: 'middle' }} />
-                            SENSITIVITY TUNING
-                        </button>
-                        <button
-                            className="btn-glow"
-                            title="Trigger fullscreen lock (same as anomaly lock)"
-                            style={{ backgroundColor: 'rgba(251, 191, 36, 0.08)', borderColor: 'rgba(251, 191, 36, 0.35)', color: '#fde68a', padding: '8px 15px', fontSize: '0.8rem' }}
-                            onClick={() => window.electronAPI?.sendCommand(JSON.stringify({ command: 'TRIGGER_LOCK' }))}
-                        >
-                            <Lock size={14} style={{ marginRight: '8px', verticalAlign: 'middle' }} />
-                            LOCK SCREEN
-                        </button>
-                        <button
-                            className="btn-glow"
-                            style={{ backgroundColor: 'rgba(255, 0, 0, 0.1)', borderColor: 'rgba(255, 0, 0, 0.3)', color: 'white', padding: '8px 15px', fontSize: '0.8rem' }}
-                            onClick={onLogout}
-                        >
-                            <X size={14} style={{ marginRight: '8px', verticalAlign: 'middle' }} />
-                            SEVER LINK
-                        </button>
-                    </div>
+                    <button
+                        className="btn-glow"
+                        style={{ backgroundColor: 'transparent', borderColor: 'var(--border-light)', padding: '8px 15px', fontSize: '0.8rem' }}
+                        onClick={() => setShowSettings((value) => !value)}
+                    >
+                        <Settings size={14} style={{ marginRight: '8px', verticalAlign: 'middle' }} />
+                        SETTINGS
+                    </button>
                     <div style={{
                         padding: '6px 16px',
                         borderRadius: '4px',
@@ -253,6 +319,25 @@ const SentinelDashboard = ({ userId, onLogout }) => {
                     </div>
                 </div>
             </nav>
+
+            {/* Task 5E — Backend offline banner */}
+            {backendOffline && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 24px', background: 'rgba(251,191,36,0.08)', borderBottom: '1px solid rgba(251,191,36,0.2)', color: '#fde68a', fontSize: 13 }}>
+                    <WifiOff size={14} />
+                    <span>Sensor offline — reconnecting…</span>
+                </div>
+            )}
+
+            {/* Task 3E — Low confidence indicator */}
+            {lowConfidence && currentOverallState !== 'UNENROLLED' && (
+                <div style={{ padding: '8px 24px', background: 'rgba(99,102,241,0.07)', borderBottom: '1px solid rgba(99,102,241,0.2)', fontSize: 13, color: '#a5b4fc' }}>
+                    <span style={{ marginRight: 12 }}>⚠ Model confidence: low ({sessionCount}/{TARGET_TRAINING_SESSIONS} sessions)</span>
+                    <span style={{ display: 'inline-block', width: 120, height: 4, background: 'rgba(255,255,255,0.1)', borderRadius: 2, verticalAlign: 'middle' }}>
+                        <span style={{ display: 'block', height: '100%', width: `${Math.min(100, ((sessionCount - BASELINE_SESSIONS) / (TARGET_TRAINING_SESSIONS - BASELINE_SESSIONS)) * 100)}%`, background: '#818cf8', borderRadius: 2, transition: 'width 1s' }} />
+                    </span>
+                    <span style={{ marginLeft: 8, color: '#6366f1' }}>collecting more data will improve accuracy</span>
+                </div>
+            )}
 
             <div style={styles.pulseHeader}>
                 <div style={styles.pulseLabel}>Risk Assessment Graph</div>
@@ -318,13 +403,13 @@ const SentinelDashboard = ({ userId, onLogout }) => {
                 </div>
 
                 <div style={styles.rightCol}>
-                    <div className="glass-panel" style={styles.panel}>
+                    <div className="glass-panel" style={{ ...styles.panel, flex: 1 }}>
                         <div style={styles.panelHeader}>Biometric Core: Cognitive Radar</div>
-                        <div style={{ width: '100%', height: '220px' }}>
-                            <ResponsiveContainer>
-                                <RadarChart cx="50%" cy="50%" outerRadius="70%" data={radarData}>
+                        <div style={{ width: '100%', flex: 1, minHeight: 0 }}>
+                            <ResponsiveContainer width="100%" height="100%">
+                                <RadarChart cx="50%" cy="50%" outerRadius="72%" data={radarData}>
                                     <PolarGrid stroke="var(--border-light)" />
-                                    <PolarAngleAxis dataKey="subject" tick={{ fill: 'var(--text-dim)', fontSize: 10 }} />
+                                    <PolarAngleAxis dataKey="subject" tick={{ fill: 'var(--text-dim)', fontSize: 11 }} />
                                     <Radar name="Baseline" dataKey="base" stroke="#555" fill="#333" fillOpacity={0.8} />
                                     <Radar name="Live" dataKey="current" stroke="var(--accent-cyan)" strokeWidth={2} fill="transparent" />
                                 </RadarChart>
@@ -336,184 +421,6 @@ const SentinelDashboard = ({ userId, onLogout }) => {
                             <span style={{ color: currentOverallState === 'UNENROLLED' ? 'var(--text-dim)' : anomaly ? 'var(--accent-magenta)' : 'var(--accent-cyan)', fontWeight: 'bold' }}>
                                 {currentOverallState === 'UNENROLLED' ? 'AWAITING CALIBRATION' : anomaly ? 'COMPROMISED' : 'SECURE'}
                             </span>
-                        </div>
-
-                        <div style={styles.metricVoteGrid}>
-                            {METRIC_NAMES.map((name) => {
-                                const dotColor = metricVotes[name] === undefined ? '#555' : metricVotes[name] ? '#ef4444' : '#22c55e';
-                                return (
-                                    <div key={name} style={styles.metricVoteRow}>
-                                        <span style={{ ...styles.metricVoteDot, background: dotColor }} />
-                                        <span style={styles.metricVoteLabel}>{name}</span>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-
-                    <div className="glass-panel" style={{ ...styles.panel, marginTop: '1rem', flexShrink: 0 }}>
-                        <div style={styles.panelHeader}>ML Control Hub</div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', flex: 1, justifyContent: 'center' }}>
-                            <button
-                                className="btn-glow"
-                                style={{
-                                    backgroundColor: trainingMode ? 'rgba(0,255,255,0.1)' : 'rgba(255,0,255,0.1)',
-                                    padding: '14px',
-                                    fontWeight: 'bold',
-                                    letterSpacing: '1px',
-                                }}
-                                onClick={() => {
-                                    if (!trainingMode) {
-                                        setTrainingCount(0);
-                                        window.electronAPI.sendCommand(JSON.stringify({ command: 'START_TRAINING' }));
-                                        setShowEnrollment(true);
-                                    } else {
-                                        window.electronAPI.sendCommand(JSON.stringify({ command: 'STOP_TRAINING' }));
-                                    }
-                                }}
-                            >
-                                {trainingMode ? 'STOP DATA INGESTION & COMPILE MODEL' : 'START GUIDED CALIBRATION SEQUENCE'}
-                            </button>
-
-                            {trainingMode && (
-                                <div style={{ color: trainingReady ? 'var(--accent-cyan)' : 'var(--text-dim)', fontSize: '14px', textAlign: 'center' }}>
-                                    Quality Sessions Collected: <span style={{ fontWeight: 'bold', color: 'white' }}>{trainingCount}</span> / {TARGET_TRAINING_SESSIONS}
-                                </div>
-                            )}
-
-                            <div style={{ display: 'flex', gap: '10px' }}>
-                                <button
-                                    className="btn-glow"
-                                    style={{
-                                        flex: 1,
-                                        backgroundColor: 'rgba(255, 255, 255, 0.05)',
-                                        borderColor: 'rgba(255, 255, 255, 0.2)',
-                                        color: 'rgba(255, 255, 255, 0.6)',
-                                        padding: '10px',
-                                        fontSize: '0.75rem',
-                                    }}
-                                    onClick={() => window.electronAPI.sendCommand(JSON.stringify({ command: 'REPLAY_DESKTOP' }))}
-                                >
-                                    LOAD RECENT TELEMETRY
-                                </button>
-
-                                <label
-                                    className="btn-glow"
-                                    style={{
-                                        flex: 1,
-                                        backgroundColor: 'rgba(0, 255, 128, 0.05)',
-                                        borderColor: 'rgba(0, 255, 128, 0.2)',
-                                        color: 'rgba(0, 255, 128, 0.8)',
-                                        display: 'flex',
-                                        justifyContent: 'center',
-                                        alignItems: 'center',
-                                        cursor: 'pointer',
-                                        padding: '10px',
-                                        fontSize: '0.75rem',
-                                        textAlign: 'center',
-                                        margin: 0,
-                                    }}
-                                >
-                                    UPLOAD CUSTOM JSON
-                                    <input
-                                        type="file"
-                                        accept=".json"
-                                        style={{ display: 'none' }}
-                                        onChange={(event) => {
-                                            const file = event.target.files[0];
-                                            if (file?.path) {
-                                                window.electronAPI.sendCommand(JSON.stringify({ command: 'IMPORT_TRAINING_DATA', path: file.path }));
-                                            }
-                                            event.target.value = '';
-                                        }}
-                                    />
-                                </label>
-                            </div>
-
-                            <button
-                                className="btn-glow"
-                                style={{
-                                    backgroundColor: 'rgba(255, 0, 0, 0.05)',
-                                    borderColor: 'rgba(255, 0, 0, 0.25)',
-                                    color: 'rgba(255, 80, 80, 0.7)',
-                                    padding: '8px',
-                                    fontSize: '0.7rem',
-                                    letterSpacing: '1px',
-                                }}
-                                onClick={() => {
-                                    if (window.confirm('This will permanently delete all telemetry data and the trained model for this user. Continue?')) {
-                                        window.electronAPI.sendCommand(JSON.stringify({ command: 'CLEAR_TELEMETRY' }));
-                                    }
-                                }}
-                            >
-                                ⚠ PURGE TELEMETRY DATA
-                            </button>
-
-                            <div style={styles.securityInlinePanel}>
-                                <div style={styles.securityInlineTitle}>Security Settings</div>
-                                <label style={styles.settingRow}>
-                                    <span>System Lock on Anomaly</span>
-                                    <input
-                                        type="checkbox"
-                                        checked={lockEnabled}
-                                        onChange={(event) => {
-                                            const enabled = event.target.checked;
-                                            setLockEnabled(enabled);
-                                            if (enabled && currentOverallState === 'LOCK') {
-                                                setShowChallenge(true);
-                                            }
-                                            window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_LOCK_ENABLED', enabled }));
-                                        }}
-                                    />
-                                </label>
-                                <label style={styles.settingColumn}>
-                                    <span>Lock Threshold: {lockThreshold} / 8 metrics</span>
-                                    <input
-                                        type="range"
-                                        min={1}
-                                        max={8}
-                                        value={lockThreshold}
-                                        onChange={(event) => {
-                                            const value = parseInt(event.target.value, 10);
-                                            setLockThreshold(value);
-                                            window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_LOCK_THRESHOLD', threshold: value }));
-                                        }}
-                                        style={{ width: '100%', cursor: 'pointer', accentColor: 'var(--accent-cyan)' }}
-                                    />
-                                </label>
-                                <p style={{ color: 'var(--text-dim)', fontSize: '12px', lineHeight: '1.5', margin: 0 }}>
-                                    Lock triggers when {lockThreshold} or more active cognitive metrics vote anomalous.
-                                </p>
-                                <label style={styles.settingRow}>
-                                    <span>Cognitive Probe System</span>
-                                    <input
-                                        type="checkbox"
-                                        checked={probeEnabled}
-                                        onChange={(event) => {
-                                            const enabled = event.target.checked;
-                                            setProbeEnabled(enabled);
-                                            window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_PROBE_ENABLED', enabled }));
-                                        }}
-                                    />
-                                </label>
-                                {currentOverallState === 'LOCK' && lockEnabled && !showChallenge && (
-                                    <button
-                                        className="btn-glow"
-                                        style={{
-                                            marginTop: '8px',
-                                            backgroundColor: 'rgba(239, 68, 68, 0.12)',
-                                            borderColor: 'rgba(239, 68, 68, 0.45)',
-                                            color: '#fca5a5',
-                                            padding: '10px',
-                                            fontSize: '0.75rem',
-                                            letterSpacing: '0.8px',
-                                        }}
-                                        onClick={() => setShowChallenge(true)}
-                                    >
-                                        OPEN UNLOCK CHALLENGE
-                                    </button>
-                                )}
-                            </div>
                         </div>
                     </div>
                 </div>
@@ -535,66 +442,125 @@ const SentinelDashboard = ({ userId, onLogout }) => {
                 />
             )}
 
+
+
+
             {showSettings && (
-                <div style={styles.settingsOverlay}>
+                <div style={styles.settingsOverlay} onClick={(e) => { if (e.target === e.currentTarget) setShowSettings(false); }}>
                     <div className="glass-panel" style={styles.settingsPanel}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-                            <h3 style={{ margin: 0, color: 'white', display: 'flex', alignItems: 'center' }}>
-                                <Settings size={20} style={{ marginRight: '10px', color: 'var(--accent-cyan)' }} />
-                                Active Monitoring Sensitivities
+
+                        {/* Header */}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexShrink: 0 }}>
+                            <h3 style={{ margin: 0, color: 'white', display: 'flex', alignItems: 'center', gap: 10 }}>
+                                <Settings size={20} color="var(--accent-cyan)" />
+                                System Settings
                             </h3>
-                            <button onClick={() => setShowSettings(false)} style={{ background: 'transparent', border: 'none', color: 'white', fontSize: '24px', cursor: 'pointer' }}>×</button>
+                            <button onClick={() => setShowSettings(false)} style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', fontSize: '22px', cursor: 'pointer', lineHeight: 1 }}>×</button>
                         </div>
 
-                        <p style={{ color: 'var(--text-dim)', fontSize: '13px', marginBottom: '25px', lineHeight: '1.6' }}>
-                            These sliders dynamically alter the model threshold response for each biometric channel. Higher values make the system stricter. Lower values make it more forgiving.
-                        </p>
+                        {/* Scrollable body */}
+                        <div style={{ overflowY: 'auto', flex: 1, paddingRight: '4px' }}>
 
-                        <SensitivitySlider label="Mouse Movement & Acceleration" value={sensitivity.mouse} onChange={(value) => handleSensitivityChange('mouse', value)} />
-                        <SensitivitySlider label="Typing Rhythm & Key Dwell" value={sensitivity.typing} onChange={(value) => handleSensitivityChange('typing', value)} />
-                        <SensitivitySlider label="Scroll Wheel Variance" value={sensitivity.scroll} onChange={(value) => handleSensitivityChange('scroll', value)} />
-                        <SensitivitySlider label="Backspace Error Rate" value={sensitivity.backspace} onChange={(value) => handleSensitivityChange('backspace', value)} />
+                            {/* ── Sensitivity ── */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '20px 0 12px', color: 'white' }}>
+                                <Settings size={14} color="var(--accent-cyan)" />
+                                <span style={{ fontWeight: 700, letterSpacing: '0.6px', fontSize: '0.78rem', textTransform: 'uppercase' }}>Sensitivity Tuning</span>
+                            </div>
+                            <p style={{ color: 'var(--text-dim)', fontSize: '12px', marginBottom: '14px', lineHeight: '1.6' }}>Per-channel threshold response. Higher = stricter.</p>
+                            <SensitivitySlider label="Mouse Movement & Acceleration" value={sensitivity.mouse} onChange={(v) => handleSensitivityChange('mouse', v)} />
+                            <SensitivitySlider label="Typing Rhythm & Key Dwell" value={sensitivity.typing} onChange={(v) => handleSensitivityChange('typing', v)} />
+                            <SensitivitySlider label="Scroll Wheel Variance" value={sensitivity.scroll} onChange={(v) => handleSensitivityChange('scroll', v)} />
+                            <SensitivitySlider label="Backspace Error Rate" value={sensitivity.backspace} onChange={(v) => handleSensitivityChange('backspace', v)} />
 
-                        <div style={styles.settingsDivider} />
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px', color: 'white' }}>
-                            <Shield size={18} color="var(--accent-cyan)" />
-                            <span style={{ fontWeight: 700, letterSpacing: '0.6px' }}>Security Settings</span>
+                            <div style={styles.settingsDivider} />
+
+                            {/* ── Security ── */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '14px', color: 'white' }}>
+                                <Shield size={14} color="var(--accent-cyan)" />
+                                <span style={{ fontWeight: 700, letterSpacing: '0.6px', fontSize: '0.78rem', textTransform: 'uppercase' }}>Security</span>
+                            </div>
+                            <label style={styles.settingRow}>
+                                <span>System Lock on Anomaly</span>
+                                <input type="checkbox" checked={lockEnabled} onChange={(e) => { const en = e.target.checked; setLockEnabled(en); if (en && currentOverallState === 'LOCK') setShowChallenge(true); window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_LOCK_ENABLED', enabled: en })); }} />
+                            </label>
+                            <label style={styles.settingColumn}>
+                                <span>Lock Threshold: {lockThreshold} / 8 metrics</span>
+                                <input type="range" min={1} max={8} value={lockThreshold} onChange={(e) => { const v = parseInt(e.target.value, 10); setLockThreshold(v); window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_LOCK_THRESHOLD', threshold: v })); }} style={{ width: '100%', cursor: 'pointer', accentColor: 'var(--accent-cyan)' }} />
+                            </label>
+                            <p style={{ color: 'var(--text-dim)', fontSize: '12px', lineHeight: '1.6', margin: '8px 0 14px' }}>Lock triggers when {lockThreshold}+ metrics vote anomalous simultaneously.</p>
+                            <label style={styles.settingRow}>
+                                <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                    <span style={{ color: 'white', fontWeight: 600 }}>Cognitive Probe System</span>
+                                    <span style={{ color: 'var(--text-dim)', fontSize: '11px' }}>Covert stimulus–response challenges every 30–90s</span>
+                                </span>
+                                <input type="checkbox" checked={probeEnabled} onChange={(e) => { const en = e.target.checked; setProbeEnabled(en); window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_PROBE_ENABLED', enabled: en })); }} />
+                            </label>
+
+                            <div style={styles.settingsDivider} />
+
+                            {/* ── Pause Lock ── */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '14px', color: 'white' }}>
+                                <span style={{ fontSize: '0.9rem' }}>⏸</span>
+                                <span style={{ fontWeight: 700, letterSpacing: '0.6px', fontSize: '0.78rem', textTransform: 'uppercase' }}>Pause Lock</span>
+                            </div>
+                            {!lockPaused ? (
+                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                    {[{label: '15 min', val: 15}, {label: '30 min', val: 30}, {label: '1 hour', val: 60}, {label: 'Until resumed', val: null}].map(({label, val}) => (
+                                        <button key={label} className="btn-glow" style={{ flex: '1 1 auto', background: 'rgba(99,102,241,0.07)', borderColor: 'rgba(99,102,241,0.3)', color: '#a5b4fc', padding: '8px', fontSize: '0.78rem' }} onClick={() => { pauseLock(val); setShowSettings(false); }}>{label}</button>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                                    <span style={{ fontFamily: 'var(--font-mono)', color: '#c7d2fe', fontSize: '1.1rem' }}>{pauseCountdown}</span>
+                                    <button className="btn-glow" style={{ background: 'rgba(99,102,241,0.15)', borderColor: '#818cf8', color: '#c7d2fe', padding: '8px 16px', fontSize: '0.8rem' }} onClick={() => { resumeLock(); setShowSettings(false); }}>Resume Now</button>
+                                </div>
+                            )}
+
+                            <div style={styles.settingsDivider} />
+
+                            {/* ── ML Controls ── */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '14px', color: 'white' }}>
+                                <span style={{ fontSize: '0.9rem' }}>⚙</span>
+                                <span style={{ fontWeight: 700, letterSpacing: '0.6px', fontSize: '0.78rem', textTransform: 'uppercase' }}>ML Controls</span>
+                            </div>
+                            <button className="btn-glow" style={{ width: '100%', backgroundColor: trainingMode ? 'rgba(0,255,255,0.1)' : 'rgba(255,0,255,0.1)', padding: '12px', fontWeight: 'bold', letterSpacing: '1px', marginBottom: '8px' }}
+                                onClick={() => { if (!trainingMode) { setTrainingCount(0); window.electronAPI.sendCommand(JSON.stringify({ command: 'START_TRAINING' })); setShowEnrollment(true); } else { window.electronAPI.sendCommand(JSON.stringify({ command: 'STOP_TRAINING' })); } setShowSettings(false); }}>
+                                {trainingMode ? 'STOP DATA INGESTION & COMPILE MODEL' : 'START GUIDED CALIBRATION SEQUENCE'}
+                            </button>
+                            {trainingMode && <div style={{ color: 'var(--text-dim)', fontSize: '13px', textAlign: 'center', marginBottom: '8px' }}>Sessions: <strong style={{ color: 'white' }}>{trainingCount}</strong> / {TARGET_TRAINING_SESSIONS}</div>}
+                            <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+                                <button className="btn-glow" style={{ flex: 1, backgroundColor: 'rgba(255,255,255,0.04)', borderColor: 'rgba(255,255,255,0.15)', color: 'rgba(255,255,255,0.55)', padding: '9px', fontSize: '0.73rem' }}
+                                    onClick={() => { window.electronAPI.sendCommand(JSON.stringify({ command: 'REPLAY_DESKTOP' })); setShowSettings(false); }}>
+                                    LOAD RECENT TELEMETRY
+                                </button>
+                                <label className="btn-glow" style={{ flex: 1, backgroundColor: 'rgba(0,255,128,0.04)', borderColor: 'rgba(0,255,128,0.18)', color: 'rgba(0,255,128,0.7)', display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', padding: '9px', fontSize: '0.73rem', textAlign: 'center', margin: 0 }}>
+                                    UPLOAD CUSTOM JSON
+                                    <input type="file" accept=".json" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files[0]; if (f?.path) window.electronAPI.sendCommand(JSON.stringify({ command: 'IMPORT_TRAINING_DATA', path: f.path })); e.target.value = ''; }} />
+                                </label>
+                            </div>
+
+                            <div style={styles.settingsDivider} />
+
+                            {/* ── Session ── */}
+                            <div style={{ display: 'flex', gap: 8 }}>
+                                <button className="btn-glow" style={{ flex: 1, backgroundColor: 'rgba(251,191,36,0.07)', borderColor: 'rgba(251,191,36,0.3)', color: '#fde68a', padding: '10px', fontSize: '0.78rem' }}
+                                    onClick={() => { window.electronAPI?.sendCommand(JSON.stringify({ command: 'TRIGGER_LOCK' })); setShowSettings(false); }}>
+                                    <Lock size={13} style={{ marginRight: 6, verticalAlign: 'middle' }} />LOCK SCREEN
+                                </button>
+                                <button className="btn-glow" style={{ flex: 1, backgroundColor: 'rgba(239,68,68,0.08)', borderColor: 'rgba(239,68,68,0.3)', color: '#fca5a5', padding: '10px', fontSize: '0.78rem' }}
+                                    onClick={() => { window.electronAPI?.sessionClear?.(); setShowSettings(false); onLogout(); }}>
+                                    <X size={13} style={{ marginRight: 6, verticalAlign: 'middle' }} />SEVER LINK
+                                </button>
+                            </div>
+
+                            <div style={styles.settingsDivider} />
+
+                            {/* ── Danger ── */}
+                            <button className="btn-glow" style={{ width: '100%', backgroundColor: 'rgba(255,0,0,0.04)', borderColor: 'rgba(255,0,0,0.2)', color: 'rgba(255,80,80,0.65)', padding: '8px', fontSize: '0.7rem', letterSpacing: '1px' }}
+                                onClick={() => { if (window.confirm('Permanently delete all telemetry data and the trained model?')) { window.electronAPI.sendCommand(JSON.stringify({ command: 'CLEAR_TELEMETRY' })); setShowSettings(false); } }}>
+                                ⚠ PURGE TELEMETRY DATA
+                            </button>
                         </div>
-
-                        <label style={styles.settingRow}>
-                            <span>System Lock on Anomaly</span>
-                            <input
-                                type="checkbox"
-                                checked={lockEnabled}
-                                onChange={(event) => {
-                                    const enabled = event.target.checked;
-                                    setLockEnabled(enabled);
-                                    if (enabled && currentOverallState === 'LOCK') {
-                                        setShowChallenge(true);
-                                    }
-                                    window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_LOCK_ENABLED', enabled }));
-                                }}
-                            />
-                        </label>
-
-                        <label style={styles.settingColumn}>
-                            <span>Lock Threshold: {lockThreshold} / 8 metrics</span>
-                            <input
-                                type="range"
-                                min={1}
-                                max={8}
-                                value={lockThreshold}
-                                onChange={(event) => {
-                                    const value = parseInt(event.target.value, 10);
-                                    setLockThreshold(value);
-                                    window.electronAPI.sendCommand(JSON.stringify({ command: 'SET_LOCK_THRESHOLD', threshold: value }));
-                                }}
-                                style={{ width: '100%', cursor: 'pointer', accentColor: 'var(--accent-cyan)' }}
-                            />
-                        </label>
-                        <p style={{ color: 'var(--text-dim)', fontSize: '13px', lineHeight: '1.6', marginTop: '10px' }}>
-                            Lock triggers when {lockThreshold} or more cognitive metrics flag anomalies simultaneously.
-                        </p>
                     </div>
                 </div>
             )}
@@ -617,6 +583,7 @@ const SentinelDashboard = ({ userId, onLogout }) => {
                 />
             )}
         </div>
+        </>
     );
 };
 
@@ -765,9 +732,12 @@ const styles = {
         backdropFilter: 'blur(5px)',
     },
     settingsPanel: {
-        width: '500px',
-        padding: '30px',
+        width: '580px',
+        maxHeight: '88vh',
+        padding: '28px',
         border: '1px solid var(--accent-purple)',
+        display: 'flex',
+        flexDirection: 'column',
     },
     settingsDivider: {
         height: '1px',
@@ -799,23 +769,43 @@ const styles = {
         background: 'rgba(255,255,255,0.03)',
         letterSpacing: '0.5px',
     },
-    securityInlinePanel: {
-        marginTop: '8px',
-        padding: '12px',
+    pausePicker: {
+        position: 'absolute',
+        top: 'calc(100% + 8px)',
+        left: 0,
+        background: '#0e0e1a',
+        border: '1px solid rgba(129,140,248,0.35)',
         borderRadius: '8px',
-        border: '1px solid rgba(255,255,255,0.12)',
-        background: 'rgba(255,255,255,0.03)',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '10px',
+        padding: '8px',
+        zIndex: 2000,
+        minWidth: '150px',
+        boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
     },
-    securityInlineTitle: {
-        color: 'white',
-        fontWeight: 700,
-        fontSize: '0.84rem',
-        letterSpacing: '0.7px',
+    pausePickerLabel: {
+        color: 'rgba(165,180,252,0.6)',
+        fontSize: '0.72rem',
+        letterSpacing: '0.5px',
         textTransform: 'uppercase',
+        padding: '4px 8px 8px',
     },
+    pausePickerOption: {
+        display: 'block',
+        width: '100%',
+        background: 'transparent',
+        border: 'none',
+        color: '#c7d2fe',
+        padding: '8px 12px',
+        textAlign: 'left',
+        cursor: 'pointer',
+        fontSize: '0.82rem',
+        borderRadius: '4px',
+        transition: 'background 0.15s',
+    },
+
 };
 
 export default SentinelDashboard;
+
+// Task 4B — ProbeIndicator is mounted as a sibling wrapper in App.jsx
+// It is rendered inside the dashboard return via the fragment below;
+// see also the <ProbeIndicator /> reference injected at bottom of the JSX tree.

@@ -9,7 +9,8 @@ from sklearn.preprocessing import StandardScaler
 
 METRIC_NAMES = ["SE", "KDV", "DFT", "HHE", "PAR", "MJA", "SWV", "ECR",
                 "ARM", "MRC", "HRR", "SOR"]
-MIN_SESSIONS_REQUIRED = 50
+MIN_SESSIONS_REQUIRED = 50   # full-confidence threshold
+BASELINE_SESSIONS = 25       # low-confidence threshold (Task 3E)
 ENSEMBLE_KEYS = ("combined", "kb", "mouse", "bs")
 ADAPTATION_METRICS = ["ARM", "MRC", "HRR", "SOR"]
 ADAPTATION_EMA_DEFAULT = 0.5
@@ -52,16 +53,22 @@ class MLBackend:
         ]
 
     def _get_model_path(self, user_id):
-        return f"{user_id}_model.pkl"
+        """Return writable model path, preferring BIOAUTH_DATA_DIR (Task 2D)."""
+        data_dir = os.environ.get("BIOAUTH_DATA_DIR", "")
+        if data_dir:
+            os.makedirs(data_dir, exist_ok=True)
+            return os.path.join(data_dir, f"{user_id}_model.pkl")
+        return f"{user_id}_model.pkl"  # fallback: CWD (dev mode)
 
     def _estimate_contamination(self, n_sessions):
+        """Conservative contamination — realistic for a single enrolled user on their own machine."""
         if n_sessions < 50:
-            return 0.15
+            return 0.05
         if n_sessions < 100:
-            return 0.10
+            return 0.05
         if n_sessions < 200:
-            return 0.07
-        return 0.05
+            return 0.04
+        return 0.03
 
     def _feature_hash(self, features):
         rounded = {key: round(value, 4) for key, value in sorted(features.items())}
@@ -91,10 +98,14 @@ class MLBackend:
         return sensitivity.get(metric_groups.get(metric_name, "typing"), 1.0)
 
     def _get_raw_data_dir(self):
-        """Return the path to ~/Documents/input data/, creating it if needed."""
-        docs = os.path.join(os.path.expanduser("~"), "Documents", "input data")
-        os.makedirs(docs, exist_ok=True)
-        return docs
+        """Return writable raw-data directory, preferring BIOAUTH_DATA_DIR (Task 2D)."""
+        data_dir = os.environ.get("BIOAUTH_DATA_DIR", "")
+        if data_dir:
+            raw_dir = os.path.join(data_dir, "input_data")
+        else:
+            raw_dir = os.path.join(os.path.expanduser("~"), "Documents", "input data")
+        os.makedirs(raw_dir, exist_ok=True)
+        return raw_dir
 
     def get_user_raw_files(self, user_id):
         """Find all raw data JSON files for a given user in the input data directory."""
@@ -143,13 +154,21 @@ class MLBackend:
                 continue
         
         unique_feats = list({self._feature_hash(features): features for features in all_features}.values())
-        
-        if len(unique_feats) < MIN_SESSIONS_REQUIRED:
+
+        # Task 3E — tiered threshold: allow low-confidence training at BASELINE_SESSIONS
+        if len(unique_feats) < BASELINE_SESSIONS:
             print(
                 f"[ML Backend] Not enough quality data to train Isolation Forest. "
-                f"Need at least {MIN_SESSIONS_REQUIRED} sessions. Have {len(unique_feats)} from {len(raw_files)} file(s)."
+                f"Need at least {BASELINE_SESSIONS} sessions. Have {len(unique_feats)} from {len(raw_files)} file(s)."
             )
             return False
+
+        low_confidence = len(unique_feats) < MIN_SESSIONS_REQUIRED
+        if low_confidence:
+            print(
+                f"[ML Backend] Training with LOW CONFIDENCE ({len(unique_feats)} sessions, "
+                f"target is {MIN_SESSIONS_REQUIRED}). Model will improve with more data."
+            )
         
         feature_array = np.array([self.features_to_array(features) for features in unique_feats], dtype=float)
         scaler = StandardScaler()
@@ -160,10 +179,10 @@ class MLBackend:
         # Indices: SE=0 KDV=1 DFT=2 HHE=3 PAR=4 MJA=5 SWV=6 ECR=7 ARM=8 MRC=9 HRR=10 SOR=11
         ensemble = {
             "combined": IsolationForest(n_estimators=100, contamination=contamination, random_state=42).fit(feature_array_scaled),
-            "kb":       IsolationForest(n_estimators=100, contamination=0.07, random_state=42).fit(feature_array_scaled[:, [1, 2]]),
-            "mouse":    IsolationForest(n_estimators=100, contamination=0.05, random_state=42).fit(feature_array_scaled[:, [0, 3, 5]]),
-            "bs":       IsolationForest(n_estimators=100, contamination=0.05, random_state=42).fit(feature_array_scaled[:, [7]]),
-            "adapt":    IsolationForest(n_estimators=100, contamination=0.08, random_state=42).fit(feature_array_scaled[:, [8, 9, 10, 11]]),
+            "kb":       IsolationForest(n_estimators=100, contamination=contamination, random_state=42).fit(feature_array_scaled[:, [1, 2]]),
+            "mouse":    IsolationForest(n_estimators=100, contamination=contamination, random_state=42).fit(feature_array_scaled[:, [0, 3, 5]]),
+            "bs":       IsolationForest(n_estimators=100, contamination=contamination, random_state=42).fit(feature_array_scaled[:, [7]]),
+            "adapt":    IsolationForest(n_estimators=100, contamination=contamination, random_state=42).fit(feature_array_scaled[:, [8, 9, 10, 11]]),
         }
 
         per_metric = {}
@@ -176,9 +195,11 @@ class MLBackend:
             ).fit(metric_column)
 
         model_bundle = {
-            "ensemble":  ensemble,
-            "per_metric": per_metric,
-            "scaler":    scaler,
+            "ensemble":      ensemble,
+            "per_metric":    per_metric,
+            "scaler":        scaler,
+            "low_confidence": low_confidence,   # Task 3E
+            "session_count": len(unique_feats), # Task 3E
         }
 
         with open(self._get_model_path(user_id), "wb") as f:
@@ -243,11 +264,14 @@ class MLBackend:
         
         return variance_count, pseudo_z
 
-    def verify(self, user_id, features, sensitivity=None):
+    def verify(self, user_id, features, sensitivity=None, probe_active=True):
         """
-        Verify real-time vector against 4-way Decoupled Isolation Forests.
+        Verify real-time vector against the Decoupled Isolation Forest ensemble.
         Each active sub-model is evaluated independently with its own sensitivity.
         The worst (most anomalous) score wins.
+
+        probe_active (Task 3D): when False, the adapt sub-model is excluded from
+        the ensemble to avoid scoring constant neutral EMA values as anomalies.
         """
         if sensitivity is None:
             sensitivity = {"mouse": 1.0, "typing": 1.0, "scroll": 1.0, "backspace": 1.0}
@@ -288,7 +312,7 @@ class MLBackend:
         if bs_active:
             raw = ensemble["bs"].decision_function(x_scaled[:, [7]])[0]
             ensemble_scores.append(self._apply_sensitivity(raw, sensitivity.get("backspace", 1.0)))
-        if adapt_active and "adapt" in ensemble:
+        if adapt_active and "adapt" in ensemble and probe_active:  # Task 3D: gate on probe_active
             raw = ensemble["adapt"].decision_function(x_scaled[:, [8, 9, 10, 11]])[0]
             ensemble_scores.append(self._apply_sensitivity(raw, 1.0))
         if len(active_metrics) >= 2:
@@ -314,10 +338,13 @@ class MLBackend:
                 continue
 
             raw_score = per_metric_models[name].decision_function(x_scaled[:, [index]])[0]
-            smoothed = 0.3 * raw_score + 0.7 * ema_bucket.get(name, 0.0)
+            # Asymmetric EMA: slow to flag (alpha=0.15), fast to recover (alpha=0.25)
+            prev_ema = ema_bucket.get(name, 0.08)
+            alpha = 0.15 if raw_score < prev_ema else 0.25
+            smoothed = alpha * raw_score + (1 - alpha) * prev_ema
             ema_bucket[name] = smoothed
             adjusted = self._apply_sensitivity(smoothed, self._metric_sensitivity(name, sensitivity))
-            metric_votes[name] = adjusted < 0.0
+            metric_votes[name] = bool(adjusted < 0.0)
 
         vote_count = sum(1 for value in metric_votes.values() if value is True)
         return {

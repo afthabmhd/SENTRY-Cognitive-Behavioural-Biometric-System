@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { User, Shield, KeyRound, Plus, Trash2, X, Users } from 'lucide-react';
 
 const AuthPage = ({ onLogin }) => {
@@ -19,6 +19,8 @@ const AuthPage = ({ onLogin }) => {
     const [users, setUsers] = useState([]);
     const [confirmDelete, setConfirmDelete] = useState(null); // username pending deletion
     const [manageError, setManageError] = useState('');
+    const [internalToken, setInternalToken] = useState('');     // Task 5C
+    const [isFirstRun, setIsFirstRun] = useState(false);       // Task 5B
 
     // Password strength rules
     const passwordRules = [
@@ -31,9 +33,30 @@ const AuthPage = ({ onLogin }) => {
 
     const isPasswordValid = newPassword.length > 0 && passwordRules.every(r => r.test(newPassword));
 
+    // Task 5C: fetch internal token from Electron preload on mount
+    useEffect(() => {
+        window.electronAPI?.getInternalToken?.().then((token) => {
+            setInternalToken(token || '');
+            // Task 5B: check if users list is empty — first-run flow
+            fetch('http://localhost:3001/api/users', {
+                headers: token ? { 'X-Internal-Token': token } : {}
+            })
+                .then(r => r.json())
+                .then(data => {
+                    if (Array.isArray(data) && data.length === 0) {
+                        setIsFirstRun(true);
+                        setActiveModal('register');
+                    }
+                })
+                .catch(() => {});
+        });
+    }, []);
+
     const fetchUsers = async () => {
         try {
-            const res = await fetch('http://localhost:3001/api/users');
+            const res = await fetch('http://localhost:3001/api/users', {
+                headers: internalToken ? { 'X-Internal-Token': internalToken } : {}
+            });
             const data = await res.json();
             setUsers(data);
         } catch (e) {
@@ -95,7 +118,8 @@ const AuthPage = ({ onLogin }) => {
         setManageError('');
         try {
             const res = await fetch(`http://localhost:3001/api/users/${encodeURIComponent(targetUsername)}`, {
-                method: 'DELETE'
+                method: 'DELETE',
+                headers: internalToken ? { 'X-Internal-Token': internalToken } : {}
             });
             if (res.ok) {
                 setConfirmDelete(null);
@@ -196,10 +220,16 @@ const AuthPage = ({ onLogin }) => {
                         <div style={styles.modalHeader}>
                             <h2 style={styles.modalTitle}>
                                 <Plus size={20} style={{ marginRight: 8, color: 'var(--accent-cyan)' }} />
-                                Register New Profile
+                                {isFirstRun ? 'Create Your First Account' : 'Register New Profile'}
                             </h2>
-                            <button onClick={closeModal} style={styles.closeBtn}>×</button>
+                            {!isFirstRun && <button onClick={closeModal} style={styles.closeBtn}>×</button>}
                         </div>
+
+                        {isFirstRun && (
+                            <div style={{ padding: '10px 14px', marginBottom: 8, background: 'rgba(99,102,241,0.10)', border: '1px solid rgba(99,102,241,0.3)', borderRadius: 6, fontSize: 13, color: '#a5b4fc' }}>
+                                No accounts found. Create your first account to get started. This account will be the administrator.
+                            </div>
+                        )}
 
                         <form onSubmit={handleRegister} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                             <div style={styles.inputGroup}>
@@ -362,12 +392,14 @@ const styles = {
     backgroundBlur: {
         position: 'absolute',
         top: 0, left: 0, right: 0, bottom: 0,
-        backgroundImage: `url('https://images.unsplash.com/photo-1534447677768-be436bb09401?q=80&w=2094&auto=format&fit=crop')`,
-        backgroundSize: 'cover',
-        backgroundPosition: 'center',
-        opacity: 0.15,
-        filter: 'blur(8px)',
+        // Task 5A — replaced Unsplash CDN with local CSS pattern (works offline)
+        background: `
+            radial-gradient(ellipse at 20% 50%, rgba(99,102,241,0.18) 0%, transparent 60%),
+            radial-gradient(ellipse at 80% 20%, rgba(0,255,255,0.10) 0%, transparent 50%),
+            radial-gradient(ellipse at 60% 80%, rgba(139,92,246,0.12) 0%, transparent 55%)
+        `,
         zIndex: 0
+
     },
     authCard: {
         padding: '2.5rem',
