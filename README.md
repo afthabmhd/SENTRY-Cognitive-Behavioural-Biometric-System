@@ -8,9 +8,13 @@ SENTRY runs silently in the background. Every 10 seconds it evaluates a 12-dimen
 
 ## Screenshots
 
-| Login | Data collection | Locked out | Dashboard |
-|---|---|---|---|
-| ![Login page](./scr1.png) | ![Data collection task page](./scr2.png) | ![Locked-out page on anomaly](./scr3.png) | ![General dashboard](./scr4.png) |
+| Login | Data collection |
+|---|---|
+| ![Login page](./scr1.png) | ![Data collection task page](./scr2.png) |
+
+| Locked out | Dashboard |
+|---|---|
+| ![Locked-out page on anomaly](./scr3.png) | ![General dashboard](./scr4.png) |
 
 ---
 
